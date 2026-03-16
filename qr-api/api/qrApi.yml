@@ -1,0 +1,505 @@
+parameters:
+    - name: payload
+      in: body
+      description: JSON payload containing the necessary parameters
+      required: true
+      schema:
+        type: object
+        properties:
+            pacs_ip:
+                type: string
+                description: IP address of the PACS system
+                required: true
+            pacs_port:
+                type: integer
+                description: Port number of the PACS system
+                required: true
+            pacs_ae_title:
+                type: string
+                description: AE title of the PACS system
+                required: true
+            c_find_ae_title:
+                type: string
+                description: AE title for the C-FIND operation
+                required: true
+            c_move_ae_title:
+                type: string
+                description: AE title for the C-MOVE operation
+                required: true
+            patient_id:
+                type: string
+                description: ID of the patient
+                required: true
+            modalities:
+                type: array
+                items:
+                    type: string
+                description: List of modalities to filter the studies
+            max_years_old:
+                type: integer
+                description: Maximum number of years old for the studies
+            max_results:
+                type: integer
+                description: Maximum number of results to return
+responses:
+    200:
+        description: Successful operation
+        schema:
+            type: object
+            properties:
+                operation:
+                    type: string
+                    description: Type of operation performed (C-MOVE)
+                    example: "C-MOVE"
+                status:
+                    type: string
+                    description: Status of the operation (ok)
+                    example: "ok"
+                message:
+                    type: string
+                    description: Message describing the result of the operation
+                    example: "Operation completed successfully"
+                success_count:
+                    type: integer
+                    description: Number of successful studies moved
+                    example: 2
+                total_count:
+                    type: integer
+                    description: Total number of studies found
+                    example: 2
+                patient_id:
+                    type: string
+                    description: ID of the patient
+                    example: "12345"
+                study_details:
+                    type: array
+                    items:
+                        type: object
+                        properties:
+                            PatientName:
+                                type: string
+                                description: Name of the patient
+                                example: "John Doe"
+                            PatientID:
+                                type: string
+                                description: ID of the patient
+                                example: "12345"
+                            DateOfBirth:
+                                type: string
+                                description: Date of birth of the patient
+                                example: "19700101"
+                            StudyDescription:
+                                type: string
+                                description: Description of the study
+                                example: "CT Abdomen"
+                            ModalitiesInStudy:
+                                type: array
+                                items:
+                                    type: string
+                                description: List of modalities in the study
+                                example: ["CT"]
+                            StudyDate:
+                                type: string
+                                description: Date of the study
+                                example: "20220101"
+                            StudyTime:
+                                type: string
+                                description: Time of the study
+                                example: "120000"
+                            AccessionNumber:
+                                type: string
+                                description: Accession number of the study
+                                example: "123456789"
+                            ReferringPhysicianName:
+                                type: string
+                                description: Name of the referring physician
+                                example: "Dr. Smith"
+                            PerformingPhysicianName:
+                                type: string
+                                description: Name of the performing physician
+                                example: "Dr. Jones"
+                            InstitutionName:
+                                type: string
+                                description: Name of the institution
+                                example: "General Hospital"
+    400:
+        description: Bad request
+        schema:
+            type: object
+            properties:
+                error:
+                    type: string
+                    description: Error message describing the reason for the bad request
+                    example: "Missing required parameter: patient_id"
+    404:
+        description: Not found
+        schema:
+            type: object
+            properties:
+                operation:
+                    type: string
+                    description: Type of operation performed (C-FIND)
+                    example: "C-FIND"
+                status:
+                    type: string
+                    description: Status of the operation (warning)
+                    example: "warning"
+                message:
+                    type: string
+                    description: Warning message describing the reason for not finding any studies
+                    example: "No studies found matching the query criteria"
+                patientid:
+                    type: string
+                    description: ID of the patient
+                    example: "12345"
+    408:
+        description: Request timeout
+        schema:
+            type: object
+            properties:
+                operation:
+                    type: string
+                    description: Type of operation that timed out
+                    example: "C-FIND"
+                status:
+                    type: string
+                    description: Status of the operation (error)
+                    example: "error"
+                message:
+                    type: string
+                    description: Timeout error message
+                    example: "Operation timed out after 10 seconds"
+    500:
+        description: Internal server error or DICOM operation error
+        schema:
+            type: object
+            properties:
+                operation:
+                    type: string
+                    description: Type of operation that failed (C-FIND or C-MOVE)
+                    example: "C-FIND"
+                status:
+                    type: string
+                    description: Status of the operation (error)
+                    example: "error"
+                message:
+                    type: string
+                    description: Detailed error message describing what went wrong
+                    example: "Network error connecting to PACS: Connection refused"
+                
+    503:
+        description: PACS server unavailable
+        schema:
+            type: object
+            properties:
+                operation:
+                    type: string
+                    description: Type of operation that failed due to service unavailability
+                    example: "C-FIND"
+                status:
+                    type: string
+                    description: Status of the operation (error)
+                    example: "error"
+                message:
+                    type: string
+                    description: Service unavailability error message
+                    example: "Could not establish association with PACS server at 192.168.0.1:104"
+
+paths:
+  /qr:
+    post:
+      summary: "Perform a C-FIND query and move studies"
+      consumes:
+        - application/json
+      produces:
+        - application/json
+      parameters:
+        - name: payload
+          in: body
+          description: JSON payload with parameters for a C-FIND query and C-MOVE operation
+          required: true
+          schema:
+            type: object
+            properties:
+              pacs_ip:
+                type: string
+              pacs_port:
+                type: integer
+              pacs_ae_title:
+                type: string
+              c_find_ae_title:
+                type: string
+              c_move_ae_title:
+                type: string
+              patient_id:
+                type: string
+              modalities:
+                type: array
+                items:
+                  type: string
+              max_years_old:
+                type: integer
+              max_results:
+                type: integer
+      responses:
+        200:
+          description: "Query and move successful"
+          schema:
+            type: object
+            properties:
+                operation:
+                    type: string
+                    description: Type of operation performed (C-MOVE)
+                    example: "C-MOVE"
+                status:
+                    type: string
+                    description: Status of the operation (ok)
+                    example: "ok"
+                message:
+                    type: string
+                    description: Message describing the result of the operation
+                    example: "Operation completed successfully"
+                success_count:
+                    type: integer
+                    description: Number of successful studies moved
+                    example: 2
+                total_count:
+                    type: integer
+                    description: Total number of studies found
+                    example: 2
+                patient_id:
+                    type: string
+                    description: ID of the patient
+                    example: "12345"
+                study_details:
+                    type: array
+                    items:
+                        type: object
+                        properties:
+                            PatientName:
+                                type: string
+                                description: Name of the patient
+                                example: "John Doe"
+                            PatientID:
+                                type: string
+                                description: ID of the patient
+                                example: "12345"
+                            DateOfBirth:
+                                type: string
+                                description: Date of birth of the patient
+                                example: "19700101"
+                            StudyDescription:
+                                type: string
+                                description: Description of the study
+                                example: "CT Abdomen"
+                            ModalitiesInStudy:
+                                type: array
+                                items:
+                                    type: string
+                                description: List of modalities in the study
+                                example: ["CT"]
+                            StudyDate:
+                                type: string
+                                description: Date of the study
+                                example: "20220101"
+                            StudyTime:
+                                type: string
+                                description: Time of the study
+                                example: "120000"
+                            AccessionNumber:
+                                type: string
+                                description: Accession number of the study
+                                example: "123456789"
+                            ReferringPhysicianName:
+                                type: string
+                                description: Name of the referring physician
+                                example: "Dr. Smith"
+                            PerformingPhysicianName:
+                                type: string
+                                description: Name of the performing physician
+                                example: "Dr. Jones"
+                            InstitutionName:
+                                type: string
+                                description: Name of the institution
+                                example: "General Hospital"
+        404:
+          description: "No results found for C-FIND"
+          schema:
+            type: object
+            properties:
+                operation:
+                    type: string
+                    description: Type of operation performed (C-FIND)
+                    example: "C-FIND"
+                status:
+                    type: string
+                    description: Status of the operation (warning)
+                    example: "warning"
+                message:
+                    type: string
+                    description: Warning message describing the reason for not finding any studies
+                    example: "No studies found matching the query criteria"
+                patientid:
+                    type: string
+                    description: ID of the patient
+                    example: "12345"
+        500:
+          description: "Internal server error"
+          schema:
+            type: object
+            properties:
+                operation:
+                    type: string
+                    description: Type of operation that failed (C-FIND or C-MOVE)
+                    example: "C-FIND"
+                status:
+                    type: string
+                    description: Status of the operation (error)
+                    example: "error"
+                message:
+                    type: string
+                    description: Detailed error message describing what went wrong
+                    example: "Network error connecting to PACS: Connection refused"
+
+  /q:
+    post:
+      summary: "Perform a C-FIND query without moving studies"
+      consumes:
+        - application/json
+      produces:
+        - application/json
+      parameters:
+        - name: payload
+          in: body
+          description: JSON payload with parameters for a C-FIND query only
+          required: true
+          schema:
+            type: object
+            properties:
+              pacs_ip:
+                type: string
+              pacs_port:
+                type: integer
+              pacs_ae_title:
+                type: string
+              c_find_ae_title:
+                type: string
+              c_move_ae_title:
+                type: string
+              patient_id:
+                type: string
+              modalities:
+                type: array
+                items:
+                  type: string
+              max_years_old:
+                type: integer
+              max_results:
+                type: integer
+      responses:
+        200:
+          description: "Query successful"
+          schema:
+            type: object
+            properties:
+                operation:
+                    type: string
+                    description: Type of operation performed (C-FIND)
+                    example: "C-FIND"
+                status:
+                    type: string
+                    description: Status of the operation (ok)
+                    example: "ok"
+                patientid:
+                    type: string
+                    description: ID of the patient
+                    example: "12345"
+                study_details:
+                    type: array
+                    items:
+                        type: object
+                        properties:
+                            PatientName:
+                                type: string
+                                description: Name of the patient
+                                example: "John Doe"
+                            PatientID:
+                                type: string
+                                description: ID of the patient
+                                example: "12345"
+                            DateOfBirth:
+                                type: string
+                                description: Date of birth of the patient
+                                example: "19700101"
+                            StudyDescription:
+                                type: string
+                                description: Description of the study
+                                example: "CT Abdomen"
+                            ModalitiesInStudy:
+                                type: array
+                                items:
+                                    type: string
+                                description: List of modalities in the study
+                                example: ["CT"]
+                            StudyDate:
+                                type: string
+                                description: Date of the study
+                                example: "20220101"
+                            StudyTime:
+                                type: string
+                                description: Time of the study
+                                example: "120000"
+                            AccessionNumber:
+                                type: string
+                                description: Accession number of the study
+                                example: "123456789"
+                            ReferringPhysicianName:
+                                type: string
+                                description: Name of the referring physician
+                                example: "Dr. Smith"
+                            PerformingPhysicianName:
+                                type: string
+                                description: Name of the performing physician
+                                example: "Dr. Jones"
+                            InstitutionName:
+                                type: string
+                                description: Name of the institution
+                                example: "General Hospital"
+        404:
+          description: "No results found for C-FIND"
+          schema:
+            type: object
+            properties:
+                operation:
+                    type: string
+                    description: Type of operation performed (C-FIND)
+                    example: "C-FIND"
+                status:
+                    type: string
+                    description: Status of the operation (warning)
+                    example: "warning"
+                message:
+                    type: string
+                    description: Warning message describing the reason for not finding any studies
+                    example: "No studies found matching the query criteria"
+                patientid:
+                    type: string
+                    description: ID of the patient
+                    example: "12345"
+        500:
+          description: "Internal server error"
+          schema:
+            type: object
+            properties:
+                operation:
+                    type: string
+                    description: Type of operation that failed (C-FIND or C-MOVE)
+                    example: "C-FIND"
+                status:
+                    type: string
+                    description: Status of the operation (error)
+                    example: "error"
+                message:
+                    type: string
+                    description: Detailed error message describing what went wrong
+                    example: "Network error connecting to PACS: Connection refused"
