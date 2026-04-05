@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any
 
-from api.schemas import QueryRequest, StudyDetails
+from api.schemas import QueryRequest, RetrieveRequest, StudyDetails
 from services import dicom_client
 from services.study_mapper import dataset_to_study_details
 
@@ -120,7 +120,7 @@ def query_studies(request: QueryRequest) -> QueryOutcome:
     return QueryOutcome(studies=[dataset_to_study_details(ds) for ds in filtered])
 
 
-def query_and_retrieve(request: QueryRequest) -> MoveOutcome:
+def query_and_retrieve(request: RetrieveRequest) -> MoveOutcome:
     """Perform C-FIND + client-side filtering + C-MOVE for each match."""
     query = query_studies(request)
     uids = query.study_instance_uids

@@ -15,6 +15,7 @@ from api.schemas import (
     MoveResponse,
     QueryRequest,
     QueryResponse,
+    RetrieveRequest,
     VersionResponse,
     WarningResponse,
 )
@@ -68,7 +69,7 @@ def query_only(payload: QueryRequest) -> QueryResponse | JSONResponse:
     },
     summary="Perform C-FIND then C-MOVE matching studies",
 )
-def query_and_retrieve(payload: QueryRequest, response: Response) -> MoveResponse | JSONResponse:
+def query_and_retrieve(payload: RetrieveRequest, response: Response) -> MoveResponse | JSONResponse:
     logger.info("/qr cid=%s patient_id=%s", _correlation_id(), payload.patient_id)
     outcome = qr_service.query_and_retrieve(payload)
     if outcome.total_count == 0:

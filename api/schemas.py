@@ -1,8 +1,7 @@
 """Pydantic request and response models for the DICOM QR API.
 
-All validation that was previously in ``utils/validators.py`` lives here
-as declarative Pydantic rules. Models are used both for request
-validation and for OpenAPI schema generation.
+Validation lives here as declarative Pydantic rules. Models are used
+both for request validation and for OpenAPI schema generation.
 """
 
 from __future__ import annotations
@@ -32,7 +31,7 @@ def _validate_ae_title(value: str) -> str:
 
 
 class QueryRequest(BaseModel):
-    """Request payload for /qr and /q endpoints."""
+    """Request payload for the ``/q`` endpoint (C-FIND only)."""
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
@@ -40,7 +39,6 @@ class QueryRequest(BaseModel):
     pacs_port: Annotated[int, Field(ge=1, le=65535, description="TCP port of the PACS.")]
     pacs_ae_title: Annotated[str, Field(description="AE title of the PACS.")]
     c_find_ae_title: Annotated[str, Field(description="AE title used for the C-FIND SCU.")]
-    c_move_ae_title: Annotated[str, Field(description="AE title used as C-MOVE destination.")]
     patient_id: Annotated[str, Field(description="Patient ID to query.")]
     modalities: Annotated[
         list[str] | None,
@@ -78,7 +76,7 @@ class QueryRequest(BaseModel):
             raise ValueError("Invalid PACS IP address") from exc
         return v
 
-    @field_validator("pacs_ae_title", "c_find_ae_title", "c_move_ae_title")
+    @field_validator("pacs_ae_title", "c_find_ae_title")
     @classmethod
     def _validate_ae(cls, v: str) -> str:
         return _validate_ae_title(v)
@@ -102,6 +100,20 @@ class QueryRequest(BaseModel):
                 raise ValueError(f"Invalid modality code: {m!r}")
             cleaned.append(m_up)
         return cleaned or None
+
+
+class RetrieveRequest(QueryRequest):
+    """Request payload for the ``/qr`` endpoint (C-FIND + C-MOVE).
+
+    Extends :class:`QueryRequest` with the C-MOVE destination AE title.
+    """
+
+    c_move_ae_title: Annotated[str, Field(description="AE title used as C-MOVE destination.")]
+
+    @field_validator("c_move_ae_title")
+    @classmethod
+    def _validate_c_move_ae(cls, v: str) -> str:
+        return _validate_ae_title(v)
 
 
 class StudyDetails(BaseModel):

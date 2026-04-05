@@ -10,7 +10,7 @@ from pydicom.dataset import Dataset
 
 from services import dicom_client, qr_service
 
-from .conftest import make_dataset, make_request
+from .conftest import make_dataset, make_request, make_retrieve_request
 
 
 class TestYearsBefore:
@@ -119,7 +119,7 @@ class TestQueryAndRetrieve:
     def test_no_matches_returns_zero_counts_without_calling_move(self):
         with patch.object(dicom_client, "c_find_studies", return_value=[]):
             with patch.object(dicom_client, "c_move_studies") as move:
-                out = qr_service.query_and_retrieve(make_request())
+                out = qr_service.query_and_retrieve(make_retrieve_request())
         assert out.total_count == 0
         assert out.success_count == 0
         assert out.all_succeeded is False
@@ -135,7 +135,7 @@ class TestQueryAndRetrieve:
                 return_value=dicom_client.MoveResult(success_count=1, total_count=1),
             ) as move,
         ):
-            out = qr_service.query_and_retrieve(make_request())
+            out = qr_service.query_and_retrieve(make_retrieve_request())
         assert out.all_succeeded
         assert [s.StudyInstanceUID for s in out.studies] == ["x"]
         move.assert_called_once()
@@ -149,7 +149,7 @@ class TestQueryAndRetrieve:
                 "c_move_studies",
                 return_value=dicom_client.MoveResult(success_count=1, total_count=2),
             ):
-                out = qr_service.query_and_retrieve(make_request())
+                out = qr_service.query_and_retrieve(make_retrieve_request())
         assert out.success_count == 1
         assert out.total_count == 2
         assert not out.all_succeeded
@@ -163,4 +163,4 @@ class TestQueryAndRetrieve:
             ),
             pytest.raises(dicom_client.DicomOperationError),
         ):
-            qr_service.query_and_retrieve(make_request())
+            qr_service.query_and_retrieve(make_retrieve_request())

@@ -68,8 +68,7 @@ Request body (JSON):
 | `pacs_port`        | int (1-65535)| yes      | TCP port. |
 | `pacs_ae_title`    | string       | yes      | AE title of the PACS (1-16 chars). |
 | `c_find_ae_title`  | string       | yes      | AE title used as the C-FIND SCU. |
-| `c_move_ae_title`  | string       | yes      | AE title used as the C-MOVE destination (required on `/q` too, for symmetry). |
-| `patient_id`       | string (≤64) | yes      | Patient ID (no `*`, `?`, `\`). |
+| `patient_id`       | string (1-64)| yes      | Patient ID (no `*`, `?`, `\`). |
 | `modalities`       | string[]     | no       | Restrict by modality (e.g. `["CT","MR"]`). |
 | `max_years_old`    | int (1-200)  | no       | Drop studies older than N years. |
 | `max_results`      | int (1-1000) | no       | Return at most N most-recent studies. |
@@ -84,7 +83,6 @@ curl -sS http://localhost:6000/q \
     "pacs_port": 4242,
     "pacs_ae_title": "ORTHANCA",
     "c_find_ae_title": "SCU",
-    "c_move_ae_title": "ORTHANCB",
     "patient_id": "1112223333",
     "modalities": ["CT","MR"],
     "max_years_old": 5,
@@ -120,7 +118,13 @@ Response (200):
 
 ### `POST /qr` — query and retrieve
 
-Same request body. Response on full success (200) or partial success (207):
+Same fields as `/q`, **plus** one additional required field:
+
+| Field              | Type         | Required | Description |
+|--------------------|--------------|----------|-------------|
+| `c_move_ae_title`  | string       | yes      | AE title of the C-MOVE destination (1-16 chars). |
+
+Response on full success (200) or partial success (207):
 
 ```json
 {
@@ -162,7 +166,7 @@ All settings are environment variables:
 
 ```bash
 make dev      # install with dev extras
-make lint     # ruff + mypy
+make lint     # ruff + black --check + mypy
 make format   # black + ruff --fix
 make test     # pytest
 make cov      # pytest with HTML coverage report

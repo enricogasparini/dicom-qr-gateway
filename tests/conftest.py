@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pydicom.dataset import Dataset
 
-from api.schemas import QueryRequest
+from api.schemas import QueryRequest, RetrieveRequest
 from app import create_app
 
 
@@ -53,30 +53,48 @@ def make_dataset(
     return ds
 
 
+_QUERY_PAYLOAD_DEFAULTS: dict[str, Any] = {
+    "pacs_ip": "192.168.1.100",
+    "pacs_port": 4242,
+    "pacs_ae_title": "PACS",
+    "c_find_ae_title": "FIND-SCU",
+    "patient_id": "12345678",
+    "modalities": ["CT", "MR"],
+    "max_years_old": 5,
+    "max_results": 10,
+}
+
+
 @pytest.fixture
-def valid_payload() -> dict[str, Any]:
-    return {
-        "pacs_ip": "192.168.1.100",
-        "pacs_port": 4242,
-        "pacs_ae_title": "PACS",
-        "c_find_ae_title": "FIND-SCU",
-        "c_move_ae_title": "MOVE-SCU",
-        "patient_id": "12345678",
-        "modalities": ["CT", "MR"],
-        "max_years_old": 5,
-        "max_results": 10,
-    }
+def q_payload() -> dict[str, Any]:
+    """Request body for the ``/q`` endpoint."""
+    return dict(_QUERY_PAYLOAD_DEFAULTS)
+
+
+@pytest.fixture
+def qr_payload() -> dict[str, Any]:
+    """Request body for the ``/qr`` endpoint (adds c_move_ae_title)."""
+    return {**_QUERY_PAYLOAD_DEFAULTS, "c_move_ae_title": "MOVE-SCU"}
+
+
+_REQUEST_DEFAULTS: dict[str, Any] = {
+    "pacs_ip": "10.0.0.1",
+    "pacs_port": 104,
+    "pacs_ae_title": "P",
+    "c_find_ae_title": "F",
+    "patient_id": "P1",
+}
 
 
 def make_request(**overrides: Any) -> QueryRequest:
-    """Helper to build a QueryRequest for tests with sensible defaults."""
-    data: dict[str, Any] = {
-        "pacs_ip": "10.0.0.1",
-        "pacs_port": 104,
-        "pacs_ae_title": "P",
-        "c_find_ae_title": "F",
-        "c_move_ae_title": "M",
-        "patient_id": "P1",
-    }
+    """Helper to build a :class:`QueryRequest` with sensible defaults."""
+    data: dict[str, Any] = {**_REQUEST_DEFAULTS}
     data.update(overrides)
     return QueryRequest(**data)
+
+
+def make_retrieve_request(**overrides: Any) -> RetrieveRequest:
+    """Helper to build a :class:`RetrieveRequest` with sensible defaults."""
+    data: dict[str, Any] = {**_REQUEST_DEFAULTS, "c_move_ae_title": "M"}
+    data.update(overrides)
+    return RetrieveRequest(**data)

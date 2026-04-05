@@ -11,6 +11,7 @@ from api.schemas import (
     MoveResponse,
     QueryRequest,
     QueryResponse,
+    RetrieveRequest,
     StudyDetails,
     VersionResponse,
     WarningResponse,
@@ -23,7 +24,6 @@ def _base(**overrides):
         "pacs_port": 104,
         "pacs_ae_title": "PACS",
         "c_find_ae_title": "FIND",
-        "c_move_ae_title": "MOVE",
         "patient_id": "ABC123",
     }
     payload.update(overrides)
@@ -123,6 +123,28 @@ class TestQueryRequest:
         del payload["pacs_ip"]
         with pytest.raises(ValidationError):
             QueryRequest(**payload)
+
+    def test_c_move_ae_title_rejected_on_base(self):
+        with pytest.raises(ValidationError):
+            QueryRequest(**_base(c_move_ae_title="MOVE"))
+
+
+class TestRetrieveRequest:
+    def test_valid(self):
+        req = RetrieveRequest(**_base(c_move_ae_title="MOVE"))
+        assert req.c_move_ae_title == "MOVE"
+
+    def test_requires_c_move_ae_title(self):
+        with pytest.raises(ValidationError):
+            RetrieveRequest(**_base())
+
+    def test_invalid_c_move_ae_title(self):
+        with pytest.raises(ValidationError, match="AE title"):
+            RetrieveRequest(**_base(c_move_ae_title="bad\\move"))
+
+    def test_inherits_base_validation(self):
+        with pytest.raises(ValidationError, match="Invalid PACS IP"):
+            RetrieveRequest(**_base(pacs_ip="bogus", c_move_ae_title="MOVE"))
 
 
 class TestResponseModels:

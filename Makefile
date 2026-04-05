@@ -4,7 +4,7 @@ help:
 	@echo "Targets:"
 	@echo "  install       Install runtime dependencies"
 	@echo "  dev           Install dev + runtime dependencies"
-	@echo "  lint          Run ruff + mypy"
+	@echo "  lint          Run ruff + black --check + mypy"
 	@echo "  format        Auto-format with black + ruff --fix"
 	@echo "  test          Run pytest"
 	@echo "  cov           Run pytest with coverage report"

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (BREAKING)
+- `POST /q` no longer accepts `c_move_ae_title`; it is rejected as an
+  extra field. Previously it had to be supplied "for symmetry" even
+  though the query-only endpoint never used it. `POST /qr` still
+  requires `c_move_ae_title`. Clients that were sending the same
+  payload to both endpoints must now strip it for `/q`.
+- `DICOM_DEBUG=true` now sets the `pynetdicom` logger to DEBUG
+  (previously it was left untouched, contradicting the README).
+
 ### Removed
 - Bundled nginx reverse-proxy (`nginx/`, `nginx.Dockerfile`,
   `docker-compose-nginx.yml`). It only pass-through-proxied without

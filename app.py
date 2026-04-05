@@ -36,9 +36,10 @@ def configure_logging() -> None:
         handler.setFormatter(logging.Formatter(LOG_FORMAT))
         root.addHandler(handler)
 
-    # Keep pynetdicom quieter than our app loggers unless DICOM_DEBUG.
-    if LOG_LEVEL > logging.DEBUG:
-        logging.getLogger("pynetdicom").setLevel(logging.WARNING)
+    # Match pynetdicom's verbosity to the app level: DEBUG when
+    # DICOM_DEBUG is on, WARNING otherwise (keep it quieter than INFO).
+    pynetdicom_level = logging.DEBUG if LOG_LEVEL <= logging.DEBUG else logging.WARNING
+    logging.getLogger("pynetdicom").setLevel(pynetdicom_level)
 
 
 _SAFE_ERROR_KEYS = frozenset({"type", "loc", "msg", "input"})

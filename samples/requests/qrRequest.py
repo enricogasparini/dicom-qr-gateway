@@ -1,4 +1,4 @@
-"""Example: query studies via the /q endpoint.
+"""Example: query and retrieve studies via the /qr endpoint.
 
 Replace the values below with the address of your running gateway and
 the credentials of your PACS / AE titles.
@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import requests
 
-GATEWAY_URL = "http://localhost:8888/q"
+GATEWAY_URL = "http://localhost:8888/qr"
 
 payload = {
     "pacs_ip": "127.0.0.1",
