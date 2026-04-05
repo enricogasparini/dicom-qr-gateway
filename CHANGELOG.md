@@ -43,6 +43,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `docker run` command that is already documented in the README. A
   Dockerfile is a portable artifact; a compose file is a deployment
   opinion, and every real deployment writes its own.
+- `samples/requests/qrRequest.py`. It duplicated the `curl` example in
+  the README and the interactive Swagger UI at `/docs`.
+
+### Changed
+- `samples/pacs/docker-compose.yml`: pinned the Orthanc image to
+  `orthancteam/orthanc:26.1.0` (was the floating
+  `orthancteam/orthanc-pre-release:master-unstable`, a CI/alpha build
+  unsuitable for a public-repo test harness). Added a
+  `samples/pacs/README.md` explaining the test harness.
 
 ### Fixed
 - `samples/requests/qrRequest.py` now uses `urllib.request` (stdlib)

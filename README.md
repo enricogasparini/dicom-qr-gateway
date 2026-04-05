@@ -187,7 +187,7 @@ Coverage target: **≥ 90 %** (enforced by CI).
 │   ├── qr_service.py           # Orchestration + filtering
 │   └── study_mapper.py         # Dataset → DTO mapping
 ├── tests/                      # pytest suite
-├── samples/                    # Sample PACS compose + example client
+├── samples/pacs/               # Two-Orthanc test harness (see its README)
 └── Dockerfile
 ```
 
