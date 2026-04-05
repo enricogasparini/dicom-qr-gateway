@@ -2,8 +2,8 @@
 
 ## Supported versions
 
-Only the latest `main` branch and the most recently tagged release are
-actively maintained.
+Fixes are made on `main` and shipped as new tagged releases. Older
+tags do not receive back-ports.
 
 ## Reporting a vulnerability
 
