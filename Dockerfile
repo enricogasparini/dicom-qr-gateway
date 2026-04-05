@@ -26,12 +26,9 @@ EXPOSE 6000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:6000/health', timeout=3)" || exit 1
 
-# Gunicorn + uvicorn worker class for ASGI.
-CMD ["gunicorn", "app:app", \
-     "--worker-class", "uvicorn.workers.UvicornWorker", \
+CMD ["uvicorn", "app:app", \
+     "--host", "0.0.0.0", \
+     "--port", "6000", \
      "--workers", "4", \
-     "--bind", "0.0.0.0:6000", \
-     "--timeout", "60", \
-     "--keep-alive", "5", \
-     "--access-logfile", "-", \
-     "--error-logfile", "-"]
+     "--timeout-keep-alive", "5", \
+     "--access-log"]

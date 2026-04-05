@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (previously it was left untouched, contradicting the README).
 
 ### Removed
+- `gunicorn` runtime dependency. The Docker image now invokes `uvicorn`
+  directly with `--workers`; `gunicorn`'s `UvicornWorker` was legacy
+  and is being deprecated upstream.
+- Custom `release.sh`/`release.ps1`/`release.config` helper scripts
+  (replaced by a 4-line git snippet in the README).
 - Bundled nginx reverse-proxy (`nginx/`, `nginx.Dockerfile`,
   `docker-compose-nginx.yml`). It only pass-through-proxied without
   providing TLS, authentication, or rate limiting, which risked

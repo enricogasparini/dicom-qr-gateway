@@ -24,7 +24,7 @@ def configure_logging() -> None:
     """Configure the root logger based on environment settings.
 
     Idempotent: safe to call multiple times (e.g. in tests and in the
-    gunicorn/uvicorn entrypoint).
+    uvicorn entrypoint).
     """
     root = logging.getLogger()
     root.setLevel(LOG_LEVEL)
@@ -123,5 +123,5 @@ def create_app() -> FastAPI:
     return app
 
 
-# ASGI application instance for uvicorn/gunicorn.
+# ASGI application instance for uvicorn.
 app: Any = create_app()
