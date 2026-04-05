@@ -49,17 +49,12 @@ docker run --rm -p 8888:6000 dicom-qr-gateway:local
 
 ### Run with docker-compose
 
-Standalone:
-
 ```bash
 docker compose -f docker-compose-standalone.yml up --build
 ```
 
-Behind nginx:
-
-```bash
-docker compose -f docker-compose-nginx.yml up --build
-```
+See [`SECURITY.md`](./SECURITY.md) for a reverse-proxy template
+(nginx, traefik, …) to place in front of the gateway in production.
 
 ## API
 
@@ -190,9 +185,8 @@ Coverage target: **≥ 90 %** (enforced by CI).
 │   ├── qr_service.py           # Orchestration + filtering
 │   └── study_mapper.py         # Dataset → DTO mapping
 ├── tests/                      # pytest suite
-├── nginx/                      # nginx reverse-proxy config
 ├── samples/                    # Sample PACS compose + example client
-└── Dockerfile, docker-compose-*.yml
+└── Dockerfile, docker-compose-standalone.yml
 ```
 
 ## Security notes

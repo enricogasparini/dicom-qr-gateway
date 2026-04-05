@@ -37,6 +37,4 @@ release.sh
 release.ps1
 release.config
 docker-compose*.yml
-nginx.Dockerfile
-nginx
 pyproject.toml

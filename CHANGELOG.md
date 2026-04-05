@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+- Bundled nginx reverse-proxy (`nginx/`, `nginx.Dockerfile`,
+  `docker-compose-nginx.yml`). It only pass-through-proxied without
+  providing TLS, authentication, or rate limiting, which risked
+  suggesting it was a production-ready edge. A configuration template
+  for nginx now lives in `SECURITY.md` instead.
+
 ## [2.0.0] - 2026-04-05
 
 ### Changed (BREAKING)
