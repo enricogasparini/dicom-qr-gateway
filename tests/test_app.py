@@ -39,6 +39,19 @@ def test_app_instance_module_level(client):
     assert r.status_code == 200
 
 
+def test_correlation_id_header_on_success(client):
+    r = client.get("/health")
+    cid = r.headers.get("X-Correlation-ID")
+    assert cid and len(cid) == 32
+
+
+def test_correlation_id_header_on_validation_error(client):
+    r = client.post("/q", json={})
+    assert r.status_code == 400
+    cid = r.headers.get("X-Correlation-ID")
+    assert cid and r.json()["correlation_id"] == cid
+
+
 def test_configure_logging_without_console_handler(monkeypatch):
     import app as app_module
 

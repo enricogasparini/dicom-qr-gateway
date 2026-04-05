@@ -14,7 +14,7 @@ never touch the process-wide socket default.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from pydicom.dataset import Dataset
@@ -28,7 +28,6 @@ import config
 
 logger = logging.getLogger(__name__)
 
-# DICOM status codes
 _STATUS_SUCCESS = 0x0000
 _STATUS_PENDING = 0xFF00
 
@@ -66,11 +65,13 @@ class MoveResult:
 
     success_count: int
     total_count: int
-    per_study_status: list[dict[str, Any]] = field(default_factory=list)
 
-    @property
-    def all_succeeded(self) -> bool:
-        return self.total_count > 0 and self.success_count == self.total_count
+
+def _study_query(patient_id: str) -> Dataset:
+    q = Dataset()
+    q.QueryRetrieveLevel = "STUDY"
+    q.PatientID = patient_id
+    return q
 
 
 def _build_find_query(patient_id: str, modalities: list[str] | None) -> Dataset:
@@ -80,9 +81,7 @@ def _build_find_query(patient_id: str, modalities: list[str] | None) -> Dataset:
     matching key; the PACS does the filtering server-side. ``None``
     means "all modalities" (empty matching key).
     """
-    q = Dataset()
-    q.QueryRetrieveLevel = "STUDY"
-    q.PatientID = patient_id
+    q = _study_query(patient_id)
     q.ModalitiesInStudy = list(modalities) if modalities else ""
     q.StudyInstanceUID = ""
     for field_name in _FIND_RETURN_FIELDS:
@@ -181,9 +180,9 @@ def c_move_studies(
     """Run STUDY-level C-MOVE for each UID to the given destination AE.
 
     Returns a :class:`MoveResult` with aggregate counts. Per-study
-    errors are recorded in ``per_study_status`` and cause
-    ``success_count < total_count`` but do not raise. Association-level
-    failures raise :class:`DicomOperationError`.
+    errors are logged and counted as failures (``success_count <
+    total_count``) but do not raise. Association-level failures raise
+    :class:`DicomOperationError`.
     """
     if not study_instance_uids:
         return MoveResult(success_count=0, total_count=0)
@@ -202,13 +201,10 @@ def c_move_studies(
     )
 
     assoc = _associate_or_raise(ae, "C-MOVE", pacs_ip, pacs_port, pacs_ae_title)
-    per_study: list[dict[str, Any]] = []
     success = 0
     try:
         for uid in study_instance_uids:
-            query = Dataset()
-            query.QueryRetrieveLevel = "STUDY"
-            query.PatientID = patient_id
+            query = _study_query(patient_id)
             query.StudyInstanceUID = uid
             study_ok = False
             try:
@@ -222,20 +218,15 @@ def c_move_studies(
                         study_ok = True
             except Exception as exc:  # per-study isolation: don't abort the batch
                 logger.warning("C-MOVE failed for UID %s: %s", uid, exc)
-                per_study.append({"StudyInstanceUID": uid, "status": "error"})
                 continue
-
-            per_study.append({"StudyInstanceUID": uid, "status": "ok" if study_ok else "error"})
             if study_ok:
                 success += 1
+            else:
+                logger.warning("C-MOVE unsuccessful for UID %s", uid)
     finally:
         _safe_release(assoc)
 
-    return MoveResult(
-        success_count=success,
-        total_count=len(study_instance_uids),
-        per_study_status=per_study,
-    )
+    return MoveResult(success_count=success, total_count=len(study_instance_uids))
 
 
 def _safe_release(assoc: Any) -> None:

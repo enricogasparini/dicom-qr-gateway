@@ -218,8 +218,8 @@ class TestCMoveStudies:
                 patient_id="P1",
                 study_instance_uids=["u1"],
             )
-        assert result.all_succeeded
         assert result.success_count == 1
+        assert result.total_count == 1
 
     def test_mixed_results(self):
         assoc = MagicMock()
@@ -262,7 +262,6 @@ class TestCMoveStudies:
             )
         assert result.success_count == 1
         assert result.total_count == 2
-        assert result.per_study_status[1]["status"] == "error"
 
     def test_none_status_does_not_count_success(self):
         assoc = self._assoc([(None, None)])
@@ -309,18 +308,6 @@ class TestCMoveStudies:
                     patient_id="P1",
                     study_instance_uids=["u1"],
                 )
-
-
-class TestMoveResult:
-    def test_all_succeeded_true(self):
-        r = MoveResult(success_count=2, total_count=2)
-        assert r.all_succeeded
-
-    def test_all_succeeded_zero(self):
-        assert not MoveResult(success_count=0, total_count=0).all_succeeded
-
-    def test_all_succeeded_partial(self):
-        assert not MoveResult(success_count=1, total_count=2).all_succeeded
 
 
 def test_dicom_operation_error_message():

@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import logging
-import uuid
 
-from fastapi import APIRouter, Response, status
+from fastapi import APIRouter, Request, Response, status
 from fastapi.responses import JSONResponse
 
 from __version__ import __version__
@@ -29,10 +28,6 @@ system_router = APIRouter(tags=["System"])
 _NO_STUDIES_MESSAGE = "No studies found matching the query criteria"
 
 
-def _correlation_id() -> str:
-    return uuid.uuid4().hex
-
-
 def _no_studies_response(patient_id: str) -> JSONResponse:
     return JSONResponse(
         status_code=status.HTTP_404_NOT_FOUND,
@@ -51,8 +46,8 @@ def _no_studies_response(patient_id: str) -> JSONResponse:
     },
     summary="Perform a C-FIND query (no retrieval)",
 )
-def query_only(payload: QueryRequest) -> QueryResponse | JSONResponse:
-    logger.info("/q cid=%s patient_id=%s", _correlation_id(), payload.patient_id)
+def query_only(request: Request, payload: QueryRequest) -> QueryResponse | JSONResponse:
+    logger.info("/q cid=%s patient_id=%s", request.state.correlation_id, payload.patient_id)
     outcome = qr_service.query_studies(payload)
     if not outcome.studies:
         return _no_studies_response(payload.patient_id)
@@ -69,8 +64,10 @@ def query_only(payload: QueryRequest) -> QueryResponse | JSONResponse:
     },
     summary="Perform C-FIND then C-MOVE matching studies",
 )
-def query_and_retrieve(payload: RetrieveRequest, response: Response) -> MoveResponse | JSONResponse:
-    logger.info("/qr cid=%s patient_id=%s", _correlation_id(), payload.patient_id)
+def query_and_retrieve(
+    request: Request, payload: RetrieveRequest, response: Response
+) -> MoveResponse | JSONResponse:
+    logger.info("/qr cid=%s patient_id=%s", request.state.correlation_id, payload.patient_id)
     outcome = qr_service.query_and_retrieve(payload)
     if outcome.total_count == 0:
         return _no_studies_response(payload.patient_id)

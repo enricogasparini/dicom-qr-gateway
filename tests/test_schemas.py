@@ -83,7 +83,9 @@ class TestQueryRequest:
         req = QueryRequest(**_base(pacs_ae_title="  PACS  "))
         assert req.pacs_ae_title == "PACS"
 
-    @pytest.mark.parametrize("pid", ["ab*cd", "with?", "back\\slash", "", "X" * 65])
+    @pytest.mark.parametrize(
+        "pid", ["ab*cd", "with?", "back\\slash", "", "X" * 65, "tab\there", "nul\x00byte"]
+    )
     def test_invalid_patient_id(self, pid):
         with pytest.raises(ValidationError):
             QueryRequest(**_base(patient_id=pid))

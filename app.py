@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
 from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from __version__ import __version__
 from api.endpoints import dicom_router, system_router
@@ -18,6 +18,8 @@ from config import LOG_FORMAT, LOG_LEVEL, LOG_TO_CONSOLE
 from services.dicom_client import DicomOperationError
 
 logger = logging.getLogger(__name__)
+
+CORRELATION_ID_HEADER = "X-Correlation-ID"
 
 
 def configure_logging() -> None:
@@ -36,8 +38,6 @@ def configure_logging() -> None:
         handler.setFormatter(logging.Formatter(LOG_FORMAT))
         root.addHandler(handler)
 
-    # Match pynetdicom's verbosity to the app level: DEBUG when
-    # DICOM_DEBUG is on, WARNING otherwise (keep it quieter than INFO).
     pynetdicom_level = logging.DEBUG if LOG_LEVEL <= logging.DEBUG else logging.WARNING
     logging.getLogger("pynetdicom").setLevel(pynetdicom_level)
 
@@ -50,13 +50,23 @@ def _sanitise_errors(errors: Sequence[Any]) -> list[dict[str, Any]]:
     return [{k: v for k, v in err.items() if k in _SAFE_ERROR_KEYS} for err in errors]
 
 
-def _generic_error(message: str, http_status: int) -> JSONResponse:
-    cid = uuid.uuid4().hex
+def _get_correlation_id(request: Request) -> str:
+    """Return the per-request correlation ID set by the middleware."""
+    return getattr(request.state, "correlation_id", None) or uuid.uuid4().hex
+
+
+def _error_response(
+    *, operation: str, message: str, http_status: int, correlation_id: str
+) -> JSONResponse:
     return JSONResponse(
         status_code=http_status,
         content=ErrorResponse(
-            operation="API", status="error", message=message, correlation_id=cid
+            operation=operation,
+            status="error",
+            message=message,
+            correlation_id=correlation_id,
         ).model_dump(),
+        headers={CORRELATION_ID_HEADER: correlation_id},
     )
 
 
@@ -79,23 +89,34 @@ def create_app() -> FastAPI:
     app.include_router(dicom_router)
     app.include_router(system_router)
 
+    @app.middleware("http")
+    async def _correlation_id_middleware(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        cid = uuid.uuid4().hex
+        request.state.correlation_id = cid
+        response = await call_next(request)
+        response.headers.setdefault(CORRELATION_ID_HEADER, cid)
+        return response
+
     @app.exception_handler(RequestValidationError)
-    async def _validation_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
-        # Pydantic validation errors are safe to surface; they describe
-        # the *client's* payload, not server internals.
+    async def _validation_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+        cid = _get_correlation_id(request)
         return JSONResponse(
             status_code=status.HTTP_400_BAD_REQUEST,
             content={
                 "operation": "API",
                 "status": "error",
                 "message": "Invalid request payload",
+                "correlation_id": cid,
                 "errors": _sanitise_errors(exc.errors()),
             },
+            headers={CORRELATION_ID_HEADER: cid},
         )
 
     @app.exception_handler(DicomOperationError)
     async def _dicom_error_handler(request: Request, exc: DicomOperationError) -> JSONResponse:
-        cid = uuid.uuid4().hex
+        cid = _get_correlation_id(request)
         logger.warning(
             "DICOM operation failed on %s %s cid=%s operation=%s reason=%s",
             request.method,
@@ -104,24 +125,27 @@ def create_app() -> FastAPI:
             exc.operation,
             exc.reason,
         )
-        return JSONResponse(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            content=ErrorResponse(
-                operation=exc.operation,
-                status="error",
-                message=exc.reason,
-                correlation_id=cid,
-            ).model_dump(),
+        return _error_response(
+            operation=exc.operation,
+            message=exc.reason,
+            http_status=status.HTTP_502_BAD_GATEWAY,
+            correlation_id=cid,
         )
 
     @app.exception_handler(Exception)
     async def _unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
-        # Log the full exception server-side; return a generic message to the client.
-        logger.exception("Unhandled exception on %s %s: %s", request.method, request.url.path, exc)
-        return _generic_error("Internal server error", status.HTTP_500_INTERNAL_SERVER_ERROR)
+        cid = _get_correlation_id(request)
+        logger.exception(
+            "Unhandled exception on %s %s cid=%s: %s", request.method, request.url.path, cid, exc
+        )
+        return _error_response(
+            operation="API",
+            message="Internal server error",
+            http_status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            correlation_id=cid,
+        )
 
     return app
 
 
-# ASGI application instance for uvicorn.
 app: Any = create_app()

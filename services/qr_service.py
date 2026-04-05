@@ -90,7 +90,6 @@ def filter_and_sort_studies(
             continue
         filtered.append((study_date, ds))
 
-    # Dated studies first (most recent first); undated studies last.
     dated = sorted(
         ((d, ds) for d, ds in filtered if d is not None),
         key=lambda t: t[0],

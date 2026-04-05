@@ -16,8 +16,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 # (no backslash, no control chars). See DICOM PS3.5.
 _AE_TITLE_RE = re.compile(r"^[A-Za-z0-9 _\-\.]{1,16}$")
 
-# DICOM long string (patient_id) up to 64 chars, no wildcards accepted here.
-_PATIENT_ID_RE = re.compile(r"^[^\*\?\\]{1,64}$")
+# DICOM long string (patient_id) up to 64 chars. Rejects DICOM wildcards
+# (* ? \) and control/NUL chars (forbidden by the DICOM LO VR).
+_PATIENT_ID_RE = re.compile(r"^[^\*\?\\\x00-\x1f\x7f]{1,64}$")
 
 # Modality codes: short strings, DICOM defined terms (CT, MR, CR, DX, ...)
 _MODALITY_RE = re.compile(r"^[A-Z0-9]{1,16}$")
@@ -85,7 +86,10 @@ class QueryRequest(BaseModel):
     @classmethod
     def _validate_patient_id(cls, v: str) -> str:
         if not _PATIENT_ID_RE.match(v):
-            raise ValueError("patient_id must be 1-64 chars and contain no wildcards (* ? \\)")
+            raise ValueError(
+                "patient_id must be 1-64 chars, contain no wildcards (* ? \\) "
+                "and no control characters"
+            )
         return v
 
     @field_validator("modalities")
