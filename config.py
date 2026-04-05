@@ -26,6 +26,9 @@ def _env_int(name: str, default: int) -> int:
     try:
         return int(raw)
     except ValueError:
+        logging.getLogger(__name__).warning(
+            "Invalid integer for %s=%r; falling back to %d", name, raw, default
+        )
         return default
 
 

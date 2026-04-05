@@ -9,8 +9,6 @@ import pytest
 from services import qr_service
 from services.dicom_client import DicomOperationError
 
-from .conftest import make_dataset
-
 
 def _mock_query_outcome(studies, uids):
     from api.schemas import StudyDetails
@@ -180,9 +178,4 @@ class TestPayloadValidation:
 def test_not_found_returns_json(client):
     r = client.get("/does-not-exist")
     assert r.status_code == 404
-    # FastAPI's default 404 is JSON
     assert r.headers["content-type"].startswith("application/json")
-
-
-# Silence unused import warning for make_dataset helper.
-_ = make_dataset

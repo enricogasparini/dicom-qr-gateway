@@ -1,12 +1,14 @@
 """Example: query and retrieve studies via the /qr endpoint.
 
-Replace the values below with the address of your running gateway and
-the credentials of your PACS / AE titles.
+Uses only the Python standard library so no extra dependencies are
+required to run the sample. Replace the values below with the address
+of your gateway and the credentials of your PACS / AE titles.
 """
 
 from __future__ import annotations
 
-import requests
+import json
+import urllib.request
 
 GATEWAY_URL = "http://localhost:8888/qr"
 
@@ -23,6 +25,12 @@ payload = {
 }
 
 if __name__ == "__main__":
-    response = requests.post(GATEWAY_URL, json=payload, timeout=30)
-    print(response.status_code)
-    print(response.json())
+    request = urllib.request.Request(
+        GATEWAY_URL,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        print(response.status)
+        print(json.loads(response.read()))

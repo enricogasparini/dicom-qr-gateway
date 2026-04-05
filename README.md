@@ -146,8 +146,12 @@ Response on full success (200) or partial success (207):
 | 207  | C-MOVE partially successful (`status: "partial"`). |
 | 400  | Invalid request payload. |
 | 404  | No studies matched the query. |
-| 500  | Unexpected server error (a `correlation_id` is returned). |
+| 500  | Unexpected server error. |
 | 502  | DICOM operation failed (e.g. association rejected, network error). |
+
+All error responses (400/404/500/502) include a `correlation_id` in the
+body and an `X-Correlation-ID` response header so clients can cross-
+reference issues with server-side logs.
 
 ## Configuration
 
