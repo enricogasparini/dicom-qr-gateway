@@ -47,12 +47,6 @@ docker run --rm -p 8888:6000 dicom-qr-gateway:local
 # → http://localhost:8888/docs
 ```
 
-### Run with docker-compose
-
-```bash
-docker compose -f docker-compose-standalone.yml up --build
-```
-
 See [`SECURITY.md`](./SECURITY.md) for a reverse-proxy template
 (nginx, traefik, …) to place in front of the gateway in production.
 
@@ -194,7 +188,7 @@ Coverage target: **≥ 90 %** (enforced by CI).
 │   └── study_mapper.py         # Dataset → DTO mapping
 ├── tests/                      # pytest suite
 ├── samples/                    # Sample PACS compose + example client
-└── Dockerfile, docker-compose-standalone.yml
+└── Dockerfile
 ```
 
 ## Security notes

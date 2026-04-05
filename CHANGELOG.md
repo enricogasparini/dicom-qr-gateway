@@ -39,6 +39,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `MoveResult.per_study_status` and `MoveResult.all_succeeded`: the
   list was populated but never consumed, and the property duplicated
   `MoveOutcome.all_succeeded`.
+- `docker-compose-standalone.yml`. It only wrapped a single
+  `docker run` command that is already documented in the README. A
+  Dockerfile is a portable artifact; a compose file is a deployment
+  opinion, and every real deployment writes its own.
 
 ### Fixed
 - `samples/requests/qrRequest.py` now uses `urllib.request` (stdlib)
