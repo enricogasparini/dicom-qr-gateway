@@ -33,8 +33,5 @@ SECURITY.md
 README.md
 LICENSE
 Makefile
-release.sh
-release.ps1
-release.config
 docker-compose*.yml
 pyproject.toml

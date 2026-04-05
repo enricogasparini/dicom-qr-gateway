@@ -208,11 +208,14 @@ Coverage target: **≥ 90 %** (enforced by CI).
 ## Releasing
 
 ```bash
-./release.sh      # Linux/macOS
-./release.ps1     # Windows
+# bump version + tag + push
+echo '__version__ = "X.Y.Z"' > __version__.py
+git commit -am "chore: release vX.Y.Z"
+git tag -a vX.Y.Z -m "Release vX.Y.Z"
+git push && git push --tags
 ```
 
-Configure project-specific values in `release.config`.
+CI runs on every tag push.
 
 ## License
 
