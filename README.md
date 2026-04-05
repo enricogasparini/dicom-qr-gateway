@@ -170,8 +170,8 @@ All settings are environment variables:
 
 ```bash
 make dev      # install with dev extras
-make lint     # ruff + black --check + mypy
-make format   # black + ruff --fix
+make lint     # ruff check + ruff format --check + mypy
+make format   # ruff format + ruff --fix
 make test     # pytest
 make cov      # pytest with HTML coverage report
 ```

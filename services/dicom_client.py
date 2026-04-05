@@ -14,6 +14,8 @@ never touch the process-wide socket default.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -96,10 +98,16 @@ def _configure_ae(ae: AE) -> None:
     ae.connection_timeout = config.CONNECTION_TIMEOUT
 
 
-def _associate_or_raise(
+@contextmanager
+def _association(
     ae: AE, operation: str, pacs_ip: str, pacs_port: int, pacs_ae_title: str
-) -> Any:
-    """Open an association or raise ``DicomOperationError`` with a safe reason."""
+) -> Iterator[Any]:
+    """Open a DICOM association and guarantee it is released.
+
+    Raises :class:`DicomOperationError` with a safe reason on network
+    failure or if the PACS rejects the association. Release errors are
+    logged and swallowed (non-fatal cleanup).
+    """
     try:
         assoc = ae.associate(pacs_ip, pacs_port, ae_title=pacs_ae_title)
     except (OSError, ConnectionError, TimeoutError) as exc:
@@ -115,7 +123,14 @@ def _associate_or_raise(
     if not assoc.is_established:
         logger.warning("Association rejected by %s:%s for %s", pacs_ip, pacs_port, operation)
         raise DicomOperationError(operation, "association rejected by PACS")
-    return assoc
+
+    try:
+        yield assoc
+    finally:
+        try:
+            assoc.release()
+        except Exception as exc:  # release failure is non-fatal, just log
+            logger.warning("Failed to release DICOM association cleanly: %s", exc)
 
 
 def c_find_studies(
@@ -145,9 +160,8 @@ def c_find_studies(
         modalities,
     )
 
-    assoc = _associate_or_raise(ae, "C-FIND", pacs_ip, pacs_port, pacs_ae_title)
     results: list[Dataset] = []
-    try:
+    with _association(ae, "C-FIND", pacs_ip, pacs_port, pacs_ae_title) as assoc:
         for status, dataset in assoc.send_c_find(query, StudyRootQueryRetrieveInformationModelFind):
             if status is None:
                 logger.warning("C-FIND: no status returned (timeout or abort)")
@@ -161,8 +175,6 @@ def c_find_studies(
                 continue
             logger.warning("C-FIND unexpected status: 0x%04x", code)
             raise DicomOperationError("C-FIND", f"PACS returned status 0x{code:04x}")
-    finally:
-        _safe_release(assoc)
 
     return results
 
@@ -200,9 +212,8 @@ def c_move_studies(
         len(study_instance_uids),
     )
 
-    assoc = _associate_or_raise(ae, "C-MOVE", pacs_ip, pacs_port, pacs_ae_title)
     success = 0
-    try:
+    with _association(ae, "C-MOVE", pacs_ip, pacs_port, pacs_ae_title) as assoc:
         for uid in study_instance_uids:
             query = _study_query(patient_id)
             query.StudyInstanceUID = uid
@@ -223,14 +234,5 @@ def c_move_studies(
                 success += 1
             else:
                 logger.warning("C-MOVE unsuccessful for UID %s", uid)
-    finally:
-        _safe_release(assoc)
 
     return MoveResult(success_count=success, total_count=len(study_instance_uids))
-
-
-def _safe_release(assoc: Any) -> None:
-    try:
-        assoc.release()
-    except Exception as exc:  # release failure is non-fatal, just log
-        logger.warning("Failed to release DICOM association cleanly: %s", exc)

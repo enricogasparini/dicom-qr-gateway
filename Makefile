@@ -4,8 +4,8 @@ help:
 	@echo "Targets:"
 	@echo "  install       Install runtime dependencies"
 	@echo "  dev           Install dev + runtime dependencies"
-	@echo "  lint          Run ruff + black --check + mypy"
-	@echo "  format        Auto-format with black + ruff --fix"
+	@echo "  lint          Run ruff check + ruff format --check + mypy"
+	@echo "  format        Auto-format with ruff format + ruff --fix"
 	@echo "  test          Run pytest"
 	@echo "  cov           Run pytest with coverage report"
 	@echo "  run           Run the API locally with uvicorn (dev mode)"
@@ -20,11 +20,11 @@ dev:
 
 lint:
 	ruff check .
-	black --check .
+	ruff format --check .
 	mypy .
 
 format:
-	black .
+	ruff format .
 	ruff check --fix .
 
 test:

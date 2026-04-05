@@ -43,6 +43,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - `samples/requests/qrRequest.py` now uses `urllib.request` (stdlib)
   instead of `requests`, which was not declared in any dependency file.
+- DICOM association lifecycle is now managed by a `_association()`
+  context manager rather than a manual `try/finally` + `_safe_release`
+  pair. Behaviour is identical; the pattern is more Pythonic and
+  guarantees release at the type level.
+- Dropped `black` as a dev dependency; `ruff format` (Black-compatible
+  output) is used exclusively. One fewer tool to install, ~30× faster.
 
 ## [2.0.0] - 2026-04-05
 

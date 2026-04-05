@@ -32,8 +32,8 @@ Browse the interactive docs at http://localhost:6000/docs.
 
 ## Code style
 
-- Formatter: **black** (100-col line length).
-- Linter: **ruff** (config in `pyproject.toml`).
+- Formatter + linter: **ruff** (100-col line length; config in
+  `pyproject.toml`). The formatter is Black-compatible.
 - Type checker: **mypy** (strict-ish).
 - Commit subject: imperative mood, ≤ 72 chars
   (e.g. `Fix C-MOVE status code handling`).

@@ -37,7 +37,6 @@ dev = [
     "pytest-asyncio>=0.23",
     "httpx>=0.27",
     "ruff>=0.4",
-    "black>=24.0",
     "mypy>=1.20",
 ]
 
@@ -56,6 +55,9 @@ version = { attr = "__version__.__version__" }
 line-length = 100
 target-version = "py311"
 extend-exclude = ["samples"]
+
+[tool.ruff.format]
+# Ruff's formatter is Black-compatible.
 
 [tool.ruff.lint]
 select = [
@@ -81,10 +83,6 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["ARG", "S101", "SIM117"]
-
-[tool.black]
-line-length = 100
-target-version = ["py311"]
 
 [tool.mypy]
 python_version = "3.11"
