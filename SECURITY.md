@@ -12,8 +12,9 @@ vulnerabilities. Instead, report them privately via GitHub's
 [private vulnerability reporting](https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/privately-reporting-a-security-vulnerability)
 feature on this repository.
 
-We will acknowledge receipt within 5 business days and aim to provide
-a fix or mitigation within 30 days for high-severity issues.
+We take security issues seriously and will investigate reports on a
+best-effort basis as soon as we're able. After triage we'll coordinate
+a fix and a disclosure timeline with the reporter.
 
 ## Deployment hardening
 
