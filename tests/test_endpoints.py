@@ -17,7 +17,7 @@ def _mock_query_outcome(studies, uids):
     from services.qr_service import QueryOutcome
 
     details = studies if studies else [StudyDetails(StudyInstanceUID=u) for u in uids]
-    return QueryOutcome(studies=details, study_instance_uids=uids)
+    return QueryOutcome(studies=details)
 
 
 def _mock_move_outcome(success, total, uids):
@@ -28,7 +28,6 @@ def _mock_move_outcome(success, total, uids):
         success_count=success,
         total_count=total,
         studies=[StudyDetails(StudyInstanceUID=u) for u in uids],
-        study_instance_uids=uids,
     )
 
 

@@ -5,24 +5,25 @@
 
 set -e  # Exit on error
 
-# Load project-specific configuration if it exists
-if [ -f "release.config" ]; then
-    source release.config
-else
-    echo -e "${YELLOW}Warning: release.config not found, using defaults${NC}"
-    PROJECT_NAME="Project"
-    REGISTRY_URL="gitea.local.corylam.net"
-    REPO_OWNER="owner"
-    REPO_NAME="repo"
-    IMAGE_NAME="app"
-    DEFAULT_BRANCH="main"
-fi
-
 # Colors for output
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 NC='\033[0m' # No Color
+
+# Load project-specific configuration if it exists
+if [ -f "release.config" ]; then
+    # shellcheck disable=SC1091
+    source release.config
+else
+    echo -e "${YELLOW}Warning: release.config not found, using defaults${NC}"
+    PROJECT_NAME="Project"
+    REGISTRY_URL="ghcr.io"
+    REPO_OWNER="owner"
+    REPO_NAME="repo"
+    IMAGE_NAME="app"
+    DEFAULT_BRANCH="main"
+fi
 
 echo -e "${GREEN}${PROJECT_NAME} Release Helper${NC}"
 echo "================================"

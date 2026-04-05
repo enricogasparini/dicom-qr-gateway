@@ -29,6 +29,8 @@ jobs:
         run: ruff check .
       - name: Black --check
         run: black --check .
+      - name: Mypy
+        run: mypy .
 
   test:
     name: Test (Python ${{ matrix.python-version }})

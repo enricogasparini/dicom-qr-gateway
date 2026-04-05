@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pydicom.dataset import Dataset
 
+from api.schemas import QueryRequest
 from app import create_app
 
 
@@ -65,3 +66,17 @@ def valid_payload() -> dict[str, Any]:
         "max_years_old": 5,
         "max_results": 10,
     }
+
+
+def make_request(**overrides: Any) -> QueryRequest:
+    """Helper to build a QueryRequest for tests with sensible defaults."""
+    data: dict[str, Any] = {
+        "pacs_ip": "10.0.0.1",
+        "pacs_port": 104,
+        "pacs_ae_title": "P",
+        "c_find_ae_title": "F",
+        "c_move_ae_title": "M",
+        "patient_id": "P1",
+    }
+    data.update(overrides)
+    return QueryRequest(**data)

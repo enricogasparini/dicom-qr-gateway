@@ -10,7 +10,7 @@ if (Test-Path "release.config") {
 } else {
     Write-Host "Warning: release.config not found, using defaults" -ForegroundColor Yellow
     $PROJECT_NAME = "Project"
-    $REGISTRY_URL = "gitea.local.corylam.net"
+    $REGISTRY_URL = "ghcr.io"
     $REPO_OWNER = "owner"
     $REPO_NAME = "repo"
     $IMAGE_NAME = "app"
@@ -106,6 +106,14 @@ if ($confirm -ne 'y') {
     Write-Host "Release cancelled"
     exit 0
 }
+
+# Update version file
+Write-Host "`nUpdating version file..." -ForegroundColor Yellow
+$versionNoPrefix = $NEW_VERSION -replace '^v', ''
+"__version__ = `"$versionNoPrefix`"" | Out-File -FilePath __version__.py -Encoding utf8 -NoNewline
+git add __version__.py
+git commit -m "chore: bump version to $NEW_VERSION"
+Write-Host "✓ Version file updated" -ForegroundColor Green
 
 # Create and push tag
 Write-Host "`nCreating tag $NEW_VERSION..." -ForegroundColor Yellow

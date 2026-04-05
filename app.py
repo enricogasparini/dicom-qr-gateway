@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Sequence
 from typing import Any
 
 from fastapi import FastAPI, Request, status
@@ -14,6 +15,7 @@ from __version__ import __version__
 from api.endpoints import dicom_router, system_router
 from api.schemas import ErrorResponse
 from config import LOG_FORMAT, LOG_LEVEL, LOG_TO_CONSOLE
+from services.dicom_client import DicomOperationError
 
 logger = logging.getLogger(__name__)
 
@@ -39,12 +41,12 @@ def configure_logging() -> None:
         logging.getLogger("pynetdicom").setLevel(logging.WARNING)
 
 
-def _sanitise_errors(errors: list[dict[str, Any]]) -> list[dict[str, Any]]:
+_SAFE_ERROR_KEYS = frozenset({"type", "loc", "msg", "input"})
+
+
+def _sanitise_errors(errors: Sequence[Any]) -> list[dict[str, Any]]:
     """Drop non-serialisable / noisy keys (``ctx``, ``url``) from Pydantic errors."""
-    cleaned: list[dict[str, Any]] = []
-    for err in errors:
-        cleaned.append({k: v for k, v in err.items() if k in {"type", "loc", "msg", "input"}})
-    return cleaned
+    return [{k: v for k, v in err.items() if k in _SAFE_ERROR_KEYS} for err in errors]
 
 
 def _generic_error(message: str, http_status: int) -> JSONResponse:
@@ -88,6 +90,27 @@ def create_app() -> FastAPI:
                 "message": "Invalid request payload",
                 "errors": _sanitise_errors(exc.errors()),
             },
+        )
+
+    @app.exception_handler(DicomOperationError)
+    async def _dicom_error_handler(request: Request, exc: DicomOperationError) -> JSONResponse:
+        cid = uuid.uuid4().hex
+        logger.warning(
+            "DICOM operation failed on %s %s cid=%s operation=%s reason=%s",
+            request.method,
+            request.url.path,
+            cid,
+            exc.operation,
+            exc.reason,
+        )
+        return JSONResponse(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            content=ErrorResponse(
+                operation=exc.operation,
+                status="error",
+                message=exc.reason,
+                correlation_id=cid,
+            ).model_dump(),
         )
 
     @app.exception_handler(Exception)

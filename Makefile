@@ -20,7 +20,8 @@ dev:
 
 lint:
 	ruff check .
-	mypy api services app.py config.py
+	black --check .
+	mypy .
 
 format:
 	black .
