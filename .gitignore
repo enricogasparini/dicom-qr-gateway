@@ -1,29 +1,41 @@
-# .gitignore
-
-# Ignore Python compiled files
+# Byte-compiled / build artifacts
 __pycache__/
 *.py[cod]
+*$py.class
+*.so
+build/
+dist/
+*.egg-info/
+*.egg
 
-# Ignore Flask file
-instance/
-
-# Ignore temporary files
-*.tmp
-
-# Ignore log files
-*.log
-
-# Ignore the virtual environment
+# Virtual environments
+.venv/
 venv/
-*.venv
-.env
+env/
+ENV/
 
-# Ignore the database file
+# Test / coverage
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+
+# Logs / databases
+*.log
 *.db
 
-# Ignore IDE specific files
+# IDE
+.vscode/
 .idea/
 *.swp
 *.swo
 *.swn
-.vscode/
+.DS_Store

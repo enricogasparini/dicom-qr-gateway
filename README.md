@@ -1,110 +1,131 @@
-# DICOM Query/Retrieve (QR) API
+# DICOM QR Gateway
 
-A RESTful API service for performing DICOM Query/Retrieve operations against PACS systems.
+[![CI](https://github.com/enricogasparini/dicom-qr-gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/enricogasparini/dicom-qr-gateway/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
+[![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/)
 
-## Quick Release Workflow
+A small, opinionated **REST gateway for DICOM Query/Retrieve** (C-FIND, C-MOVE)
+operations against PACS systems. Built with FastAPI and [pynetdicom](https://pydicom.github.io/pynetdicom/).
 
-To make releases simple and consistent, use the release script:
-
-```bash
-# Linux/Mac
-./release.sh
-
-# Windows (PowerShell)
-.\release.ps1
-```
-
-The release script will:
-1. Check for uncommitted changes and commit them if needed
-2. Show you recent commits since the last release  
-3. Help you choose the right version number (patch/minor/major)
-4. Create and push the git tag
-5. Trigger the CI/CD pipeline automatically (builds only run on tags)
-
-**Note:** The CI/CD pipeline only builds Docker images when you create a new version tag. Regular commits to main won't trigger builds.
-
-### Configuration
-
-The release script uses settings from `release.config`. This file contains project-specific variables:
-- `PROJECT_NAME` - Project display name
-- `REGISTRY_URL` - Container registry URL
-- `REPO_OWNER` - Repository owner
-- `REPO_NAME` - Repository name
-- `IMAGE_NAME` - Docker image name
-- `DEFAULT_BRANCH` - Main branch name
-
-This makes the release script reusable across multiple projects.
-
-## Overview
-
-This API enables easy integration with DICOM PACS systems by providing HTTP endpoints for:
-- Query operations (C-FIND) to search for studies by patient ID
-- Retrieve operations (C-MOVE) to transfer studies to a destination AE
-
-The service is packaged as a Docker container with multiple deployment options including standalone and behind Nginx reverse proxy.
+The gateway translates HTTP+JSON requests into DICOM network operations,
+so applications can integrate with PACS systems without needing to embed
+a DICOM toolkit themselves.
 
 ## Features
 
-- **C-FIND Operations**: Query PACS systems for studies by patient ID
-- **C-MOVE Operations**: Retrieve studies from PACS systems
-- **Filtering Capabilities**:
-  - By modality (CT, MR, CR, etc.)
-  - By study age (maximum years old)
-  - Limited result count
-- **Robust Error Handling**: Comprehensive error responses for common DICOM network issues
-- **Timeout Management**: Configurable connection timeouts to prevent hanging operations
-- **Detailed Logging**: Configurable logging verbosity
-- **Swagger Documentation**: Interactive API documentation
+- **`POST /q`** — Query (C-FIND) studies for a patient, with optional
+  modality / age / result-count filtering.
+- **`POST /qr`** — Query then retrieve matching studies via C-MOVE to a
+  destination AE.
+- **`GET /health`, `GET /version`** — Liveness + version endpoints.
+- Auto-generated **OpenAPI docs** at `/docs` (Swagger UI) and `/redoc`.
+- Structured JSON errors with **correlation IDs**; exception details
+  are never leaked to clients.
+- Pydantic request validation; sensible DICOM-aware rules (AE title
+  charset, IP, port range, modality codes).
+- Single-association, multi-modality C-FIND (one round-trip per query).
+- Native pynetdicom timeouts (ACSE / DIMSE / network) — no thread-
+  based cancellation hacks.
+- Runs as a non-root user inside a slim Docker image, with a built-in
+  healthcheck.
 
-## API Endpoints
+## Quick start
 
-### 1. `/qr` (POST)
-Performs both C-FIND (query) and C-MOVE (retrieve) operations
+### Run locally
 
-### 2. `/q` (POST)
-Performs C-FIND (query) operations only, without retrieving studies
+```bash
+pip install -e ".[dev]"
+make run
+# → http://localhost:6000/docs
+```
 
-### 3. `/health` (GET)
-Simple health check endpoint for monitoring
+### Run with Docker
 
-### 4. `/version` (GET)
-Returns the current API version
+```bash
+docker build -t dicom-qr-gateway:local .
+docker run --rm -p 8888:6000 dicom-qr-gateway:local
+# → http://localhost:8888/docs
+```
 
-## API Documentation
+### Run with docker-compose
 
-Full Swagger/OpenAPI documentation is available at the `/docs/` endpoint when the service is running.
+Standalone:
 
-### Request Payload
+```bash
+docker compose -f docker-compose-standalone.yml up --build
+```
+
+Behind nginx:
+
+```bash
+docker compose -f docker-compose-nginx.yml up --build
+```
+
+## API
+
+### `POST /q` — query only
+
+Request body (JSON):
+
+| Field              | Type         | Required | Description |
+|--------------------|--------------|----------|-------------|
+| `pacs_ip`          | string       | yes      | IPv4 or IPv6 address of the PACS. |
+| `pacs_port`        | int (1-65535)| yes      | TCP port. |
+| `pacs_ae_title`    | string       | yes      | AE title of the PACS (1-16 chars). |
+| `c_find_ae_title`  | string       | yes      | AE title used as the C-FIND SCU. |
+| `c_move_ae_title`  | string       | yes      | AE title used as the C-MOVE destination (required on `/q` too, for symmetry). |
+| `patient_id`       | string (≤64) | yes      | Patient ID (no `*`, `?`, `\`). |
+| `modalities`       | string[]     | no       | Restrict by modality (e.g. `["CT","MR"]`). |
+| `max_years_old`    | int (1-200)  | no       | Drop studies older than N years. |
+| `max_results`      | int (1-1000) | no       | Return at most N most-recent studies. |
+
+Example:
+
+```bash
+curl -sS http://localhost:6000/q \
+  -H 'content-type: application/json' \
+  -d '{
+    "pacs_ip": "127.0.0.1",
+    "pacs_port": 4242,
+    "pacs_ae_title": "ORTHANCA",
+    "c_find_ae_title": "SCU",
+    "c_move_ae_title": "ORTHANCB",
+    "patient_id": "1112223333",
+    "modalities": ["CT","MR"],
+    "max_years_old": 5,
+    "max_results": 10
+  }'
+```
+
+Response (200):
 
 ```json
 {
-  "pacs_ip": "192.168.1.100",
-  "pacs_port": 104,
-  "pacs_ae_title": "PACS",
-  "c_find_ae_title": "FIND_SCU",
-  "c_move_ae_title": "MOVE_SCU",
-  "patient_id": "12345678",
-  "modalities": ["CT", "MR"],
-  "max_years_old": 5,
-  "max_results": 10
+  "operation": "C-FIND",
+  "status": "ok",
+  "patient_id": "1112223333",
+  "study_details": [
+    {
+      "PatientName": "DOE^JOHN",
+      "PatientID": "1112223333",
+      "DateOfBirth": "19700101",
+      "StudyInstanceUID": "1.2.3.4",
+      "StudyDescription": "CT ABDOMEN",
+      "ModalitiesInStudy": ["CT"],
+      "StudyDate": "20240101",
+      "StudyTime": "120000",
+      "AccessionNumber": "ACC-1",
+      "ReferringPhysicianName": "REF^MD",
+      "PerformingPhysicianName": "PERF^MD",
+      "InstitutionName": "Hospital"
+    }
+  ]
 }
 ```
 
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| pacs_ip | string | Yes | IP address of the PACS system |
-| pacs_port | integer | Yes | Port number of the PACS system |
-| pacs_ae_title | string | Yes | AE title of the PACS system |
-| c_find_ae_title | string | Yes | AE title for the C-FIND operation |
-| c_move_ae_title | string | Yes | AE title for the C-MOVE operation |
-| patient_id | string | Yes | ID of the patient |
-| modalities | array | No | List of modalities to filter the studies (e.g., ["CT", "MR"]) |
-| max_years_old | integer | No | Maximum number of years old for the studies |
-| max_results | integer | No | Maximum number of results to return |
+### `POST /qr` — query and retrieve
 
-### Response Format
-
-Successful response from `/qr` endpoint:
+Same request body. Response on full success (200) or partial success (207):
 
 ```json
 {
@@ -113,114 +134,88 @@ Successful response from `/qr` endpoint:
   "message": "Operation completed successfully",
   "success_count": 2,
   "total_count": 2,
-  "patient_id": "12345678",
-  "study_details": [
-    {
-      "PatientName": "John Doe",
-      "PatientID": "12345678",
-      "DateOfBirth": "19700101",
-      "StudyDescription": "CT Abdomen",
-      "ModalitiesInStudy": ["CT"],
-      "StudyDate": "20220101",
-      "StudyTime": "120000",
-      "AccessionNumber": "123456789",
-      "ReferringPhysicianName": "Dr. Smith",
-      "PerformingPhysicianName": "Dr. Jones",
-      "InstitutionName": "General Hospital"
-    }
-  ]
+  "patient_id": "1112223333",
+  "study_details": [ /* ... */ ]
 }
 ```
 
-## Deployment Options
+### Status codes
 
-### 1. Standalone Mode
-
-```bash
-docker-compose -f docker-compose-standalone.yml up -d
-```
-
-This deploys the API service directly accessible on port 8888.
-
-### 2. With Nginx Reverse Proxy
-
-```bash
-docker-compose -f docker-compose-nginx.yml up -d
-```
-
-This deploys the API service behind an Nginx reverse proxy accessible on port 8888, with HTTPS support on port 443.
-
+| Code | Meaning |
+|------|---------|
+| 200  | Success. |
+| 207  | C-MOVE partially successful (`status: "partial"`). |
+| 400  | Invalid request payload. |
+| 404  | No studies matched the query. |
+| 500  | Unexpected server error (a `correlation_id` is returned). |
+| 502  | DICOM operation failed (e.g. association rejected, network error). |
 
 ## Configuration
 
-The following environment variables can be configured:
+All settings are environment variables:
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| DICOM_DEBUG | False | Enable debug logging |
-| CONNECTION_TIMEOUT | 10 | Socket timeout in seconds |
-| LOG_TO_CONSOLE | False | Output logs to console |
-| FLASK_ENV | production | Application environment |
+| Variable             | Default | Description |
+|----------------------|---------|-------------|
+| `DICOM_DEBUG`        | `false` | Verbose logging (sets app + pynetdicom to DEBUG). |
+| `LOG_TO_CONSOLE`     | `true`  | Attach a stdout log handler. |
+| `ACSE_TIMEOUT`       | `10`    | Association negotiation timeout (s). |
+| `DIMSE_TIMEOUT`      | `10`    | DIMSE message timeout (s). |
+| `NETWORK_TIMEOUT`    | `10`    | Low-level network timeout (s). |
+| `CONNECTION_TIMEOUT` | `10`    | TCP connection timeout (s). |
 
-## CI/CD Pipeline
-
-The repository includes a GitLab CI/CD pipeline that:
-- Builds the Docker image
-- Tags images with version and latest
-- Pushes to a registry
-
-To use the pipeline:
-1. Configure a GitLab runner with Docker capability
-2. Set up registry credentials in GitLab settings
-3. Pipeline will trigger on pushes to main branch or tags
-
-## Development Environment
-
-### Requirements
-
-- Python 3.11+
-- Docker and Docker Compose
-- DICOM PACS system for testing (sample provided in samples/pacs/)
-
-### Usage Example
-
-```python
-import requests
-
-# API endpoint (adjust the URL to match your deployment)
-url = 'http://localhost:8888/q'
-
-# Create payload
-payload = {
-    "pacs_ip": "172.18.0.5",
-    "pacs_port": 4242,
-    "pacs_ae_title": "ORTHANCA",
-    "c_find_ae_title": "SCU",
-    "c_move_ae_title": "ORTHANCB",
-    "patient_id": "1112223333",
-    "modalities": ["CR", "MR"],
-    "max_years_old": 50,
-    "max_results": 2
-}
-
-# Send request
-response = requests.post(url, json=payload)
-print(response.json())
-```
-
-## Testing
-
-A sample PACS environment for testing is provided in the samples/pacs directory.
+## Development
 
 ```bash
-cd samples/pacs
-docker-compose up -d
+make dev      # install with dev extras
+make lint     # ruff + mypy
+make format   # black + ruff --fix
+make test     # pytest
+make cov      # pytest with HTML coverage report
 ```
+
+Coverage target: **≥ 90 %** (enforced by CI).
+
+## Project layout
+
+```
+.
+├── app.py                      # FastAPI app factory
+├── config.py                   # Env-driven config
+├── __version__.py
+├── api/
+│   ├── schemas.py              # Pydantic request/response models
+│   └── endpoints.py            # FastAPI routers
+├── services/
+│   ├── dicom_client.py         # pynetdicom wrapper (C-FIND, C-MOVE)
+│   ├── qr_service.py           # Orchestration + filtering
+│   └── study_mapper.py         # Dataset → DTO mapping
+├── tests/                      # pytest suite
+├── nginx/                      # nginx reverse-proxy config
+├── samples/                    # Sample PACS compose + example client
+└── Dockerfile, docker-compose-*.yml
+```
+
+## Security notes
+
+- The gateway **does not authenticate** HTTP clients by default. Deploy
+  behind a reverse proxy (nginx, traefik) or API gateway that enforces
+  authN/authZ appropriate to your environment.
+- PACS credentials (AE titles, IPs, ports) are supplied **per request**;
+  the gateway stores no state.
+- Exception text is **never** returned to clients; use the
+  `correlation_id` to look up server-side logs.
+- Run the container as the provided `app` user (default). See
+  [`SECURITY.md`](./SECURITY.md).
+
+## Releasing
+
+```bash
+./release.sh      # Linux/macOS
+./release.ps1     # Windows
+```
+
+Configure project-specific values in `release.config`.
 
 ## License
 
-Proprietary - All rights reserved
-
-## Project Status
-
-Active development
+[MIT](./LICENSE)

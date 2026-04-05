@@ -1,26 +1,13 @@
 services:
   dicom-qr-api:
-    image: gitea.local.corylam.net/corylam/dicom-qr-api/dicomqrapi:latest
-    #image: dicomqrapi:latest
-    build: # removed build from here, as we are using pre-built image
+    build:
       context: .
       dockerfile: Dockerfile
+    image: dicom-qr-gateway:local
     container_name: dicom-qr-api
     ports:
       - "8888:6000"
-    volumes:
-      - dicom_logs:/app/logs
     environment:
-      - FLASK_ENV=production
-      - DICOM_DEBUG=False
+      DICOM_DEBUG: "false"
+      LOG_TO_CONSOLE: "true"
     restart: unless-stopped
-    networks:
-      - container_network
-  
-networks:
-  container_network:
-    name: container_network
-    external: true
-
-volumes:
-  dicom_logs:

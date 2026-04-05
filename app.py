@@ -1,112 +1,103 @@
+"""FastAPI application factory for the DICOM QR Gateway."""
+
+from __future__ import annotations
+
 import logging
-from flask import Flask, jsonify
-from flasgger import Swagger
-import json
+import uuid
+from typing import Any
 
-from api.routes import api_bp
-from config import LOG_LEVEL, LOG_FORMAT, LOG_TO_CONSOLE
+from fastapi import FastAPI, Request, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+
 from __version__ import __version__
+from api.endpoints import dicom_router, system_router
+from api.schemas import ErrorResponse
+from config import LOG_FORMAT, LOG_LEVEL, LOG_TO_CONSOLE
 
-def configure_logging():
-    """Configure logging for the application"""
-    # Configure root logger
-    root_logger = logging.getLogger()
-    root_logger.setLevel(LOG_LEVEL)
-    
-    # Remove any existing handlers to avoid duplicate logs
-    for handler in root_logger.handlers[:]:
-        root_logger.removeHandler(handler)
-    
-    # Add console handler if enabled
+logger = logging.getLogger(__name__)
+
+
+def configure_logging() -> None:
+    """Configure the root logger based on environment settings.
+
+    Idempotent: safe to call multiple times (e.g. in tests and in the
+    gunicorn/uvicorn entrypoint).
+    """
+    root = logging.getLogger()
+    root.setLevel(LOG_LEVEL)
+    for handler in list(root.handlers):
+        root.removeHandler(handler)
+
     if LOG_TO_CONSOLE:
-        console_handler = logging.StreamHandler()
-        console_handler.setFormatter(logging.Formatter(LOG_FORMAT))
-        root_logger.addHandler(console_handler)
-    
-    # Configure pynetdicom logger to reduce verbosity unless debugging
-    netdicom_logger = logging.getLogger('pynetdicom')
-    netdicom_logger.setLevel(logging.WARNING)  # Only show warnings and errors by default
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter(LOG_FORMAT))
+        root.addHandler(handler)
 
-class ErrorHandlingMiddleware:
-    """Middleware that catches all exceptions and returns JSON responses"""
-    def __init__(self, app):
-        self.app = app
+    # Keep pynetdicom quieter than our app loggers unless DICOM_DEBUG.
+    if LOG_LEVEL > logging.DEBUG:
+        logging.getLogger("pynetdicom").setLevel(logging.WARNING)
 
-    def __call__(self, environ, start_response):
-        try:
-            return self.app(environ, start_response)
-        except Exception as e:
-            # Log the error
-            logging.error(f"Unhandled exception in WSGI: {str(e)}")
-            
-            # Prepare response
-            response_data = {
+
+def _sanitise_errors(errors: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop non-serialisable / noisy keys (``ctx``, ``url``) from Pydantic errors."""
+    cleaned: list[dict[str, Any]] = []
+    for err in errors:
+        cleaned.append({k: v for k, v in err.items() if k in {"type", "loc", "msg", "input"}})
+    return cleaned
+
+
+def _generic_error(message: str, http_status: int) -> JSONResponse:
+    cid = uuid.uuid4().hex
+    return JSONResponse(
+        status_code=http_status,
+        content=ErrorResponse(
+            operation="API", status="error", message=message, correlation_id=cid
+        ).model_dump(),
+    )
+
+
+def create_app() -> FastAPI:
+    """Build and return the FastAPI application."""
+    configure_logging()
+
+    app = FastAPI(
+        title="DICOM Query/Retrieve Gateway",
+        description=(
+            "REST API for performing DICOM Query/Retrieve "
+            "(C-FIND, C-MOVE) operations against PACS systems."
+        ),
+        version=__version__,
+        docs_url="/docs",
+        redoc_url="/redoc",
+        openapi_url="/openapi.json",
+    )
+
+    app.include_router(dicom_router)
+    app.include_router(system_router)
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
+        # Pydantic validation errors are safe to surface; they describe
+        # the *client's* payload, not server internals.
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={
                 "operation": "API",
                 "status": "error",
-                "message": f"Internal server error: {str(e)}"
-            }
-            
-            # Create WSGI response
-            response_body = json.dumps(response_data).encode('utf-8')
-            headers = [('Content-Type', 'application/json'), 
-                       ('Content-Length', str(len(response_body)))]
-            
-            start_response('500 INTERNAL SERVER ERROR', headers)
-            return [response_body]
+                "message": "Invalid request payload",
+                "errors": _sanitise_errors(exc.errors()),
+            },
+        )
 
-def create_app():
-    """Create and configure the Flask application"""
-    # Configure logging
-    configure_logging()
-    
-    # Create Flask app
-    app = Flask(__name__)
-    
-    # Full Swagger configuration with all required fields
-    swagger_config = {
-        "headers": [],
-        "specs": [
-            {
-                "endpoint": "apispec",
-                "route": "/apispec.json",
-                "rule_filter": lambda rule: True,
-                "model_filter": lambda tag: True,
-            }
-        ],
-        "static_url_path": "/flasgger_static",
-        "swagger_ui": True,
-        "specs_route": "/docs/"
-    }
-    
-    swagger_template = {
-        "info": {
-            "title": "DICOM Query/Retrieve API",
-            "description": "API for querying and retrieving DICOM images",
-            "version": __version__
-        }
-    }
-    
-    # Initialize Swagger with the complete configuration
-    Swagger(app, config=swagger_config, template=swagger_template)
-    
-    # Register blueprints
-    app.register_blueprint(api_bp)
-    
-    # Global error handler for the Flask app
-    @app.errorhandler(Exception)
-    def handle_exception(e):
-        logging.error(f"Unhandled exception in Flask: {str(e)}")
-        return jsonify({
-            "operation": "API",
-            "status": "error",
-            "message": f"Internal server error: {str(e)}"
-        }), 500
-    
-    # Apply WSGI middleware for catching errors at the WSGI level
-    app.wsgi_app = ErrorHandlingMiddleware(app.wsgi_app)
-    
+    @app.exception_handler(Exception)
+    async def _unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+        # Log the full exception server-side; return a generic message to the client.
+        logger.exception("Unhandled exception on %s %s: %s", request.method, request.url.path, exc)
+        return _generic_error("Internal server error", status.HTTP_500_INTERNAL_SERVER_ERROR)
+
     return app
 
-if __name__ == '__main__':
-    app = create_app()
-    app.run(host='0.0.0.0', port=6000, debug=False)
+
+# ASGI application instance for uvicorn/gunicorn.
+app: Any = create_app()

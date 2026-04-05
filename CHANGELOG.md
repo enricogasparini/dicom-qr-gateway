@@ -1,0 +1,52 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [2.0.0] - 2026-04-05
+
+### Changed (BREAKING)
+- Migrated from Flask + flasgger to **FastAPI + Pydantic**.
+- Request validation is now performed by Pydantic models — error bodies
+  now use FastAPI's structured validation error format.
+- Response field names standardised: `patientid` → `patient_id` everywhere.
+- `/qr` returns HTTP **207** (Multi-Status) when the C-MOVE partially
+  succeeds, instead of 500.
+- DICOM operation failures now return HTTP **502** with a safe,
+  generic message; internal exception text is never returned to the
+  client. A `correlation_id` is included for log lookup.
+- `AE title` validation now enforces the DICOM default character set
+  and 1-16 char length (was previously a length-only check).
+- `modality` codes are now validated and normalised to upper case.
+- `max_years_old` must be ≥ 1 (was silently ignored when 0).
+
+### Removed
+- `flasgger`, `Flask` runtime dependencies.
+- `api/qrApi.yml` — OpenAPI spec is now generated from Pydantic models.
+- `utils/validators.py` — replaced by Pydantic schemas.
+- `services/logging_service.py` — replaced by native pynetdicom
+  timeouts on the `AE` object.
+- Thread-based timeout wrapper in DICOM service — replaced by
+  pynetdicom's `acse_timeout`/`dimse_timeout`/`network_timeout`.
+- Import-time `socket.setdefaulttimeout` side effect in `config.py`.
+
+### Added
+- `GET /docs` (Swagger UI), `GET /redoc`, `GET /openapi.json`.
+- `correlation_id` on error responses.
+- Non-root user and `HEALTHCHECK` in the Docker image.
+- GitHub Actions CI (lint, test + coverage ≥ 90 %, docker build).
+- `pyproject.toml` with ruff/black/mypy/pytest config.
+- `LICENSE` (MIT), `CONTRIBUTING.md`, `SECURITY.md`, `Makefile`.
+
+### Fixed
+- `filter_studies`: year math now uses calendar arithmetic (no 365-day
+  approximation); handles Feb 29.
+- C-FIND: single association is used for multi-modality queries
+  (was one association per modality).
+- Redundant WSGI middleware and multi-layer error handlers consolidated.
+- `PatientName` and other `PersonName` fields reliably coerced to
+  strings in the response.

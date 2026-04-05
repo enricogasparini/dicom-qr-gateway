@@ -1,7 +1,4 @@
-FROM nginx:latest
+FROM nginx:1.27-alpine
 
-# Remove the default nginx configuration
 RUN rm /etc/nginx/conf.d/default.conf
-
-# Copy your custom nginx configuration
 COPY ./nginx/conf.d/dicom-qr-api.conf /etc/nginx/conf.d/dicom-qr-api.conf
