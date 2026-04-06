@@ -54,9 +54,33 @@ class TestQueryRequest:
         req = QueryRequest(**_base(pacs_ip="::1"))
         assert req.pacs_ip == "::1"
 
-    def test_invalid_ip(self):
-        with pytest.raises(ValidationError, match="Invalid PACS IP"):
-            QueryRequest(**_base(pacs_ip="not-an-ip"))
+    @pytest.mark.parametrize(
+        "hostname",
+        [
+            "orthanc-a",
+            "pacs.hospital.nhs.uk",
+            "my-pacs-01",
+            "localhost",
+            "a",
+        ],
+    )
+    def test_hostname_accepted(self, hostname):
+        req = QueryRequest(**_base(pacs_ip=hostname))
+        assert req.pacs_ip == hostname
+
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            "not an ip",  # space
+            "-leading-dash",  # leading hyphen
+            "trailing-.dot",  # hyphen before dot
+            "",  # empty
+            "a" * 64,  # label too long (>63)
+        ],
+    )
+    def test_invalid_address(self, bad):
+        with pytest.raises(ValidationError, match="Invalid PACS address"):
+            QueryRequest(**_base(pacs_ip=bad))
 
     @pytest.mark.parametrize("port", [0, -1, 65536, 100000])
     def test_invalid_port(self, port):
@@ -145,8 +169,8 @@ class TestRetrieveRequest:
             RetrieveRequest(**_base(c_move_ae_title="bad\\move"))
 
     def test_inherits_base_validation(self):
-        with pytest.raises(ValidationError, match="Invalid PACS IP"):
-            RetrieveRequest(**_base(pacs_ip="bogus", c_move_ae_title="MOVE"))
+        with pytest.raises(ValidationError, match="Invalid PACS address"):
+            RetrieveRequest(**_base(pacs_ip="bad ip!", c_move_ae_title="MOVE"))
 
 
 class TestResponseModels:

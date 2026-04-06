@@ -87,7 +87,7 @@ class TestQueryEndpoint:
         assert body["correlation_id"]
 
     def test_validation_error_returns_400(self, client, q_payload):
-        q_payload["pacs_ip"] = "not-an-ip"
+        q_payload["pacs_ip"] = "not an ip!"
         r = client.post("/q", json=q_payload)
         assert r.status_code == 400
         assert r.json()["status"] == "error"

@@ -36,7 +36,7 @@ class QueryRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    pacs_ip: Annotated[str, Field(description="IPv4/IPv6 address of the PACS.")]
+    pacs_ip: Annotated[str, Field(description="IPv4/IPv6 address or hostname of the PACS.")]
     pacs_port: Annotated[int, Field(ge=1, le=65535, description="TCP port of the PACS.")]
     pacs_ae_title: Annotated[str, Field(description="AE title of the PACS.")]
     c_find_ae_title: Annotated[str, Field(description="AE title used for the C-FIND SCU.")]
@@ -71,10 +71,18 @@ class QueryRequest(BaseModel):
     @field_validator("pacs_ip")
     @classmethod
     def _validate_ip(cls, v: str) -> str:
+        # Accept a bare IP address first (fast path, no DNS lookup).
         try:
             ipaddress.ip_address(v)
-        except ValueError as exc:
-            raise ValueError("Invalid PACS IP address") from exc
+            return v
+        except ValueError:
+            pass
+        # Fall back to hostname validation via RFC-952/1123 rules.
+        # socket.getaddrinfo is NOT called — we only check syntax so the
+        # validator stays fast and side-effect-free.
+        _HOSTNAME_RE = re.compile(r"^(?!-)[A-Za-z0-9-]{1,63}(?<!-)(\.[A-Za-z0-9-]{1,63})*$")
+        if not _HOSTNAME_RE.match(v):
+            raise ValueError("Invalid PACS address: must be an IPv4/IPv6 address or hostname")
         return v
 
     @field_validator("pacs_ae_title", "c_find_ae_title")

@@ -58,7 +58,7 @@ Request body (JSON):
 
 | Field              | Type         | Required | Description |
 |--------------------|--------------|----------|-------------|
-| `pacs_ip`          | string       | yes      | IPv4 or IPv6 address of the PACS. |
+| `pacs_ip`          | string       | yes      | IPv4/IPv6 address or hostname of the PACS. |
 | `pacs_port`        | int (1-65535)| yes      | TCP port. |
 | `pacs_ae_title`    | string       | yes      | AE title of the PACS (1-16 chars). |
 | `c_find_ae_title`  | string       | yes      | AE title used as the C-FIND SCU. |
@@ -143,9 +143,10 @@ Response on full success (200) or partial success (207):
 | 500  | Unexpected server error. |
 | 502  | DICOM operation failed (e.g. association rejected, network error). |
 
-All error responses (400/404/500/502) include a `correlation_id` in the
-body and an `X-Correlation-ID` response header so clients can cross-
-reference issues with server-side logs.
+Error responses (400/500/502) include a `correlation_id` in the body and
+an `X-Correlation-ID` response header so clients can cross-reference
+issues with server-side logs. The 404 response does not include
+`correlation_id` but the header is still present.
 
 ## Configuration
 

@@ -11,7 +11,7 @@ requires-python = ">=3.11"
 authors = [{ name = "dicom-qr-gateway contributors" }]
 keywords = ["dicom", "pacs", "healthcare", "medical-imaging", "c-find", "c-move", "fastapi"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Framework :: FastAPI",
     "Intended Audience :: Healthcare Industry",
     "License :: OSI Approved :: MIT License",
