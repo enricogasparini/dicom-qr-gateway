@@ -10,6 +10,20 @@ This file records every change to this project that is worth noting.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- `POST /qr` returns 502 when every C-MOVE fails. In 1.0.0 it returned
+  207 with `status` set to `partial` and a `success_count` of 0. The 502 has the
+  standard error body, without the counts or `study_details`. Clients that
+  tested for a `success_count` of 0 must now handle the 502.
+
+### Fixed
+
+- C-FIND accepts the pending status `0xFF01`, which a PACS sends with a match
+  when it does not support an optional key. In 1.0.0 it caused a 502.
+
 ## [1.0.0] - 2026-04-05
 
 Initial public release.

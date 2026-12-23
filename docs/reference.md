@@ -88,16 +88,18 @@ The response has the same shape for 200 and 207:
 
 For 207, `status` is `partial` and `message` is `Operation completed with errors`. The response does not say which studies failed, but the gateway logs the UID of each one.
 
+When no study succeeds, `/qr` returns 502 with the error body below, which has no counts or `study_details`. Some images may still have reached the destination, because a study with any failed or warning sub-operation counts as failed.
+
 ## Status codes
 
 | Code | Meaning |
 |---|---|
 | 200 | Success |
-| 207 | At least one C-MOVE failed. Check `success_count`, because it is 0 when every study failed |
+| 207 | At least one C-MOVE failed and at least one succeeded |
 | 400 | Invalid request. The `errors` list names each field, the problem and the value sent |
 | 404 | No studies matched the query |
 | 500 | Unexpected server error |
-| 502 | The DICOM operation failed, such as a rejected association or a network error |
+| 502 | The DICOM operation failed, such as a rejected association, a network error or a retrieve in which no study succeeded |
 
 Every response has an `X-Correlation-ID` header. The bodies of 400, 500 and 502 responses also carry a `correlation_id`, but the body of a 404 does not. For 500 and 502, use the ID to find the error in the server logs. The gateway does not log the reason for a 400, so read its `errors` list instead.
 
@@ -134,7 +136,7 @@ The port is not a setting. `make run` and the Docker image both pass `--port 600
 | Limit | Effect |
 |---|---|
 | Queries use the Study Root model at study level, by patient ID only | No search by accession number, date or name |
-| The gateway accepts only `0xFF00` as a pending C-FIND status | A PACS that answers `0xFF01`, which means pending with unsupported optional keys, causes a 502 |
+| The gateway accepts `0xFF01`, which means a match with unsupported optional keys, but does not report it | The matches from that PACS may ignore a filter such as `modalities`, or have empty fields |
 | pynetdicom 2.x opens IPv4 sockets only | A request with an IPv6 address passes validation, then returns 502 |
 | `/qr` keeps the HTTP request open until the last C-MOVE ends | A client or proxy with a short timeout may give up first |
 | A C-MOVE that gets no response within `DIMSE_TIMEOUT` ends the association | That study and all those after it count as failed |
