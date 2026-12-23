@@ -108,8 +108,9 @@ def _has_requested_modality(dataset: Dataset, modalities: list[str]) -> bool:
     because the filter then cannot be honoured.
     """
     value = getattr(dataset, "ModalitiesInStudy", None)
-    returned = {value} if isinstance(value, str) else set(value or ())
-    returned.discard("")
+    values = [value] if isinstance(value, str) else value or []
+    # Requested codes are already trimmed and upper-case.
+    returned = {str(v).strip().upper() for v in values} - {""}
     if not returned:
         logger.warning("C-FIND: match has no ModalitiesInStudy, so modalities cannot be filtered")
         raise DicomOperationError(

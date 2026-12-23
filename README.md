@@ -89,7 +89,7 @@ This example matches the [sample PACS](samples/pacs/README.md). Inside a contain
 ## How a request flows
 
 1. FastAPI validates the JSON body against the Pydantic models in `api/schemas.py`.
-2. `services/qr_service.py` asks `services/dicom_client.py` for a study-level C-FIND by patient ID. The PACS filters by modality.
+2. `services/qr_service.py` asks `services/dicom_client.py` for a study-level C-FIND by patient ID. The PACS filters by modality. If it reports that it cannot, the gateway checks the modality itself.
 3. The service drops studies older than `max_years_old`, sorts the rest with the newest first and keeps at most `max_results`.
 4. `services/study_mapper.py` turns each DICOM dataset into the JSON that the caller receives.
 5. For `/qr`, the client opens a second association and sends one C-MOVE at a time, for each study.

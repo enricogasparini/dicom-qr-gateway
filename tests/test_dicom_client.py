@@ -140,6 +140,12 @@ class TestCFindStudies:
         )
         assert out == [ct, mixed]
 
+    @pytest.mark.parametrize("returned", [" CT ", ["MR", "CT "], ["MR", " CT"], "ct", "Ct"])
+    def test_padding_and_case_do_not_drop_a_requested_modality(self, returned):
+        ds = Dataset()
+        ds.ModalitiesInStudy = returned
+        assert self._find([(_status(0xFF01), ds), (_status(0x0000), None)], ["CT"]) == [ds]
+
     @pytest.mark.parametrize("returned", ["absent", "", None, []])
     def test_unsupported_key_match_without_modality_raises(self, returned):
         ds = self._ds()

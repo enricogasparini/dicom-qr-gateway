@@ -17,7 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `POST /qr` returns 502 when the PACS confirms no study as stored in full. In 1.0.0 it returned
   207 with `status` set to `partial` and a `success_count` of 0. The 502 has the
   standard error body, without the counts or `study_details`. Clients that
-  tested for a `success_count` of 0 must now handle the 502.
+  tested for a `success_count` of 0 must now handle the 502. A 207 can still have
+  a `success_count` of 0, when the PACS stored studies with warnings.
 - The message of a 207 is `Operation completed with warnings` when the destination stored
   every study in full, but some with warnings. In 1.0.0 it said `with errors`.
 
