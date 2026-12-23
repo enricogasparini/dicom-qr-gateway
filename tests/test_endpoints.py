@@ -130,6 +130,21 @@ class TestQueryRetrieveEndpoint:
         assert body["success_count"] == 1
         assert body["total_count"] == 2
 
+    @pytest.mark.parametrize("total", [1, 2])
+    def test_every_study_failed_returns_502(self, client, qr_payload, total):
+        with patch.object(
+            qr_service,
+            "query_and_retrieve",
+            return_value=_mock_move_outcome(0, total, [f"u{n}" for n in range(total)]),
+        ):
+            r = client.post("/qr", json=qr_payload)
+        assert r.status_code == 502
+        body = r.json()
+        assert body["operation"] == "C-MOVE"
+        assert body["status"] == "error"
+        assert body["message"] == f"no study was fully retrieved (0 of {total})"
+        assert body["correlation_id"] == r.headers["X-Correlation-ID"]
+
     def test_no_results_returns_404(self, client, qr_payload):
         with patch.object(
             qr_service,

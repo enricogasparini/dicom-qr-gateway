@@ -87,6 +87,27 @@ class TestCFindStudies:
             )
         assert out == [ds1, ds2]
 
+    def test_pending_with_optional_key_warning_is_a_match(self):
+        # 0xFF01: match returned, but the PACS did not support an optional key.
+        ds1, ds2 = self._ds("a"), self._ds("b")
+        assoc = self._assoc(
+            [
+                (_status(0xFF01), ds1),
+                (_status(0xFF00), ds2),
+                (_status(0x0000), None),
+            ]
+        )
+        ae = _make_ae_with_assoc(assoc)
+        with patch.object(dicom_client, "AE", return_value=ae):
+            out = dicom_client.c_find_studies(
+                pacs_ip="10.0.0.1",
+                pacs_port=104,
+                pacs_ae_title="P",
+                scu_ae_title="F",
+                patient_id="P1",
+            )
+        assert out == [ds1, ds2]
+
     def test_association_rejected(self):
         assoc = self._assoc([], established=False)
         ae = _make_ae_with_assoc(assoc)

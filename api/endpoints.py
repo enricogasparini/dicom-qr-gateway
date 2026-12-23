@@ -19,6 +19,7 @@ from api.schemas import (
     WarningResponse,
 )
 from services import qr_service
+from services.dicom_client import DicomOperationError
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +72,10 @@ def query_and_retrieve(
     outcome = qr_service.query_and_retrieve(payload)
     if outcome.total_count == 0:
         return _no_studies_response(payload.patient_id)
+    if outcome.success_count == 0:
+        raise DicomOperationError(
+            "C-MOVE", f"no study was fully retrieved (0 of {outcome.total_count})"
+        )
 
     response.status_code = (
         status.HTTP_200_OK if outcome.all_succeeded else status.HTTP_207_MULTI_STATUS

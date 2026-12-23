@@ -31,7 +31,9 @@ import config
 logger = logging.getLogger(__name__)
 
 _STATUS_SUCCESS = 0x0000
-_STATUS_PENDING = 0xFF00
+# Both mean "here is a match". With 0xFF01 the PACS also warns that it did not
+# support one or more optional keys (DICOM PS3.4, C-FIND response status values).
+_STATUSES_PENDING = frozenset({0xFF00, 0xFF01})
 
 # Query fields we request from the PACS on every C-FIND.
 _FIND_RETURN_FIELDS = (
@@ -169,7 +171,7 @@ def c_find_studies(
             code = int(getattr(status, "Status", -1))
             if code == _STATUS_SUCCESS:
                 continue
-            if code == _STATUS_PENDING:
+            if code in _STATUSES_PENDING:
                 if dataset is not None:
                     results.append(dataset)
                 continue
