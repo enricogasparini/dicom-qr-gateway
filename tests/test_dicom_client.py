@@ -108,6 +108,55 @@ class TestCFindStudies:
             )
         assert out == [ds1, ds2]
 
+    def _find(self, responses, modalities):
+        ae = _make_ae_with_assoc(self._assoc(responses))
+        with patch.object(dicom_client, "AE", return_value=ae):
+            return dicom_client.c_find_studies(
+                pacs_ip="10.0.0.1",
+                pacs_port=104,
+                pacs_ae_title="P",
+                scu_ae_title="F",
+                patient_id="P1",
+                modalities=modalities,
+            )
+
+    def _ds_with_modalities(self, uid, modalities) -> Dataset:
+        ds = self._ds(uid)
+        ds.ModalitiesInStudy = modalities
+        return ds
+
+    def test_unsupported_key_match_is_kept_only_for_a_requested_modality(self):
+        ct = self._ds_with_modalities("ct", "CT")
+        mixed = self._ds_with_modalities("mixed", ["SR", "MR"])
+        other = self._ds_with_modalities("other", ["US", "SR"])
+        out = self._find(
+            [
+                (_status(0xFF01), ct),
+                (_status(0xFF01), other),
+                (_status(0xFF01), mixed),
+                (_status(0x0000), None),
+            ],
+            ["CT", "MR"],
+        )
+        assert out == [ct, mixed]
+
+    @pytest.mark.parametrize("returned", ["absent", "", None, []])
+    def test_unsupported_key_match_without_modality_raises(self, returned):
+        ds = self._ds()
+        if returned != "absent":
+            ds.ModalitiesInStudy = returned
+        with pytest.raises(DicomOperationError, match="cannot filter by modality"):
+            self._find([(_status(0xFF01), ds), (_status(0x0000), None)], ["CT"])
+
+    def test_unsupported_key_match_needs_no_modality_without_a_filter(self):
+        ds = self._ds()
+        assert self._find([(_status(0xFF01), ds), (_status(0x0000), None)], None) == [ds]
+
+    def test_supported_key_match_is_not_filtered_again(self):
+        ds1, ds2 = self._ds("a"), self._ds_with_modalities("b", "MR")
+        responses = [(_status(0xFF00), ds1), (_status(0xFF00), ds2), (_status(0x0000), None)]
+        assert self._find(responses, ["CT"]) == [ds1, ds2]
+
     def test_association_rejected(self):
         assoc = self._assoc([], established=False)
         ae = _make_ae_with_assoc(assoc)
@@ -262,6 +311,30 @@ class TestCMoveStudies:
             )
         assert result.success_count == 1
         assert result.total_count == 2
+
+    @pytest.mark.parametrize(
+        ("counts", "warnings"),
+        [
+            ({"NumberOfFailedSuboperations": 0, "NumberOfWarningSuboperations": 3}, 1),
+            ({"NumberOfFailedSuboperations": 1, "NumberOfWarningSuboperations": 2}, 0),
+            ({"NumberOfFailedSuboperations": None}, 0),
+            ({}, 0),
+        ],
+    )
+    def test_warning_status_is_stored_in_full_only_with_no_failures(self, counts, warnings):
+        assoc = self._assoc([(SimpleNamespace(Status=0xB000, **counts), None)])
+        ae = _make_ae_with_assoc(assoc)
+        with patch.object(dicom_client, "AE", return_value=ae):
+            result = dicom_client.c_move_studies(
+                pacs_ip="10.0.0.1",
+                pacs_port=104,
+                pacs_ae_title="P",
+                scu_ae_title="F",
+                move_destination_ae="M",
+                patient_id="P1",
+                study_instance_uids=["u1"],
+            )
+        assert result == MoveResult(success_count=0, total_count=1, warning_count=warnings)
 
     def test_per_study_exception_isolated(self):
         assoc = MagicMock()

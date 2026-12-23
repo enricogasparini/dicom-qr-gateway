@@ -38,10 +38,16 @@ class MoveOutcome:
     success_count: int
     total_count: int
     studies: list[StudyDetails]
+    warning_count: int = 0
 
     @property
     def all_succeeded(self) -> bool:
         return self.total_count > 0 and self.success_count == self.total_count
+
+    @property
+    def stored_count(self) -> int:
+        """Studies stored in full, with or without warnings."""
+        return self.success_count + self.warning_count
 
 
 def _years_before(today: date, years: int) -> date:
@@ -139,4 +145,5 @@ def query_and_retrieve(request: RetrieveRequest) -> MoveOutcome:
         success_count=move.success_count,
         total_count=move.total_count,
         studies=query.studies,
+        warning_count=move.warning_count,
     )

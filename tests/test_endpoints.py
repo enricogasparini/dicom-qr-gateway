@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from unittest.mock import patch
+from datetime import date
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import pytest
+from pydicom.dataset import Dataset
 
-from services import qr_service
+from services import dicom_client, qr_service
 from services.dicom_client import DicomOperationError
 
 
@@ -18,7 +21,7 @@ def _mock_query_outcome(studies, uids):
     return QueryOutcome(studies=details)
 
 
-def _mock_move_outcome(success, total, uids):
+def _mock_move_outcome(success, total, uids, warning=0):
     from api.schemas import StudyDetails
     from services.qr_service import MoveOutcome
 
@@ -26,6 +29,7 @@ def _mock_move_outcome(success, total, uids):
         success_count=success,
         total_count=total,
         studies=[StudyDetails(StudyInstanceUID=u) for u in uids],
+        warning_count=warning,
     )
 
 
@@ -130,6 +134,57 @@ class TestQueryRetrieveEndpoint:
         assert body["success_count"] == 1
         assert body["total_count"] == 2
 
+    @pytest.mark.parametrize(
+        ("success", "warning", "total", "message"),
+        [
+            (0, 1, 1, "Operation completed with warnings"),
+            (1, 1, 2, "Operation completed with warnings"),
+            (0, 1, 2, "Operation completed with errors"),
+        ],
+    )
+    def test_study_stored_with_warnings_returns_207(
+        self, client, qr_payload, success, warning, total, message
+    ):
+        uids = [f"u{n}" for n in range(total)]
+        with patch.object(
+            qr_service,
+            "query_and_retrieve",
+            return_value=_mock_move_outcome(success, total, uids, warning=warning),
+        ):
+            r = client.post("/qr", json=qr_payload)
+        assert r.status_code == 207
+        body = r.json()
+        assert body["status"] == "partial"
+        assert body["message"] == message
+        assert body["success_count"] == success
+        assert body["total_count"] == total
+        assert [d["StudyInstanceUID"] for d in body["study_details"]] == uids
+
+    def test_study_outside_the_modality_filter_is_never_sent(self, client, qr_payload):
+        def match(uid, modality):
+            ds = Dataset()
+            ds.StudyInstanceUID = uid
+            ds.StudyDate = date.today().strftime("%Y%m%d")
+            ds.ModalitiesInStudy = modality
+            return ds
+
+        assoc = MagicMock(is_established=True)
+        assoc.send_c_find.return_value = iter(
+            [
+                (SimpleNamespace(Status=0xFF01), match("1.2.1", "CT")),
+                (SimpleNamespace(Status=0xFF01), match("1.2.2", "MR")),
+                (SimpleNamespace(Status=0x0000), None),
+            ]
+        )
+        assoc.send_c_move.side_effect = lambda *_: iter([(SimpleNamespace(Status=0x0000), None)])
+        qr_payload["modalities"] = ["CT"]
+        with patch.object(dicom_client, "AE") as ae:
+            ae.return_value.associate.return_value = assoc
+            r = client.post("/qr", json=qr_payload)
+        assert r.status_code == 200
+        sent = [call.args[0].StudyInstanceUID for call in assoc.send_c_move.call_args_list]
+        assert sent == ["1.2.1"]
+
     @pytest.mark.parametrize("total", [1, 2])
     def test_every_study_failed_returns_502(self, client, qr_payload, total):
         with patch.object(
@@ -142,7 +197,9 @@ class TestQueryRetrieveEndpoint:
         body = r.json()
         assert body["operation"] == "C-MOVE"
         assert body["status"] == "error"
-        assert body["message"] == f"no study was fully retrieved (0 of {total})"
+        assert body["message"] == (
+            f"PACS did not confirm that any study was stored in full (0 of {total})"
+        )
         assert body["correlation_id"] == r.headers["X-Correlation-ID"]
 
     def test_no_results_returns_404(self, client, qr_payload):
