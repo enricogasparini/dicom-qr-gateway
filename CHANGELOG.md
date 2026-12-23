@@ -14,15 +14,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `POST /qr` returns 502 when every C-MOVE fails. In 1.0.0 it returned
+- **Breaking:** `POST /qr` returns 502 when the PACS confirms no study as stored in full. In 1.0.0 it returned
   207 with `status` set to `partial` and a `success_count` of 0. The 502 has the
   standard error body, without the counts or `study_details`. Clients that
   tested for a `success_count` of 0 must now handle the 502.
+- The message of a 207 is `Operation completed with warnings` when the destination stored
+  every study in full, but some with warnings. In 1.0.0 it said `with errors`.
 
 ### Fixed
 
 - C-FIND accepts the pending status `0xFF01`, which a PACS sends with a match
-  when it does not support an optional key. In 1.0.0 it caused a 502.
+  when it does not support an optional key. In 1.0.0 it caused a 502. If the
+  request has `modalities`, the gateway checks each of these matches itself and
+  drops the ones outside the filter. It still returns 502 if such a match names
+  no modality.
 
 ## [1.0.0] - 2026-04-05
 
