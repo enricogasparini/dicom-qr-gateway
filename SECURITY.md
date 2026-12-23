@@ -1,47 +1,38 @@
-# Security Policy
+---
+type: reference
+audience: Security researchers reporting a vulnerability, and operators hardening a production deployment
+---
+
+# Security policy
 
 ## Supported versions
 
-Fixes are made on `main` and shipped as new tagged releases. Older
-tags do not receive back-ports.
+The maintainer makes fixes on `main` and releases them under new tags. Older tags do not receive back-ports.
 
 ## Reporting a vulnerability
 
-Please **do not** open a public GitHub issue for security
-vulnerabilities. Instead, report them privately via GitHub's
-[private vulnerability reporting](https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/privately-reporting-a-security-vulnerability)
-feature on this repository.
+Please **do not** open a public GitHub issue for security vulnerabilities. Instead, report them privately through GitHub's [private vulnerability reporting](https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/privately-reporting-a-security-vulnerability) feature on this repository.
 
-We take security issues seriously and will investigate reports on a
-best-effort basis as soon as we're able. After triage we'll coordinate
-a fix and a disclosure timeline with the reporter.
+We take security issues seriously and will investigate reports on a best-effort basis as soon as we're able. After triage we'll coordinate a fix and a disclosure timeline with the reporter.
 
 ## Deployment hardening
 
-`dicom-qr-gateway` is a thin HTTP-to-DICOM translator. It performs **no
-authentication or authorization** of HTTP clients, and it forwards
-connection details (IP, AE titles) supplied in each request to a PACS.
+`dicom-qr-gateway` is a thin HTTP-to-DICOM translator. It performs **no authentication or authorisation** of HTTP clients, and it connects to whatever PACS address, port and AE titles a request supplies. Anyone who can reach the gateway can ask it to query any PACS it can reach, and to send studies to any destination that PACS knows.
 
-When deploying in production:
+When you deploy to production:
 
-- Place the gateway **behind a reverse proxy** (nginx, traefik, an API
-  gateway, …) that enforces TLS, authentication, rate limiting and
-  request-size limits appropriate for your environment.
-- Restrict outbound access so the gateway can only reach approved PACS
-  hosts.
-- Treat the gateway's logs as **sensitive**: they contain Patient IDs
-  and PACS endpoints. Store and ship them accordingly.
-- Never expose the `/docs`, `/redoc`, or `/openapi.json` endpoints on a
-  public network without authentication.
-- Run the container as the provided unprivileged `app` user (default).
-- Pin an immutable container image tag / digest in production.
+- Place the gateway **behind a reverse proxy** (nginx, traefik or an API gateway) that enforces TLS, authentication, rate limiting and request-size limits to suit your environment.
+- Protect the network path to the PACS. The gateway does not support DICOM TLS, so patient data passes between it and the PACS [without encryption](docs/reference.md#limits), and the proxy does not cover that traffic.
+- Restrict outbound access so that the gateway can only reach approved PACS hosts.
+- Treat the logs as **sensitive**. They contain patient IDs and PACS endpoints, so store and send them with the same care.
+- Leave `DICOM_DEBUG` off, because the detailed pynetdicom logs it turns on hold more patient data.
+- Never expose the `/docs`, `/redoc` or `/openapi.json` endpoints on a public network without authentication.
+- Run the container as the provided unprivileged `app` user, which is the default.
+- Pin an immutable container image tag or digest.
 
 ## Reverse-proxy template (nginx)
 
-The gateway intentionally ships **without** a reverse proxy — every
-deployment has different requirements (TLS termination, authN, rate
-limits, IP allow-lists, WAF). The snippet below is a *starting point*
-only; adapt it to your environment before exposing the gateway.
+The gateway deliberately comes **without** a reverse proxy, because every deployment has different needs for TLS termination, authentication, rate limits, IP allow-lists and a web application firewall (WAF). This snippet is only a starting point. Adapt it to your environment before you expose the gateway.
 
 ```nginx
 server {
@@ -87,13 +78,11 @@ server {
 }
 ```
 
+A `/qr` request stays open until its last C-MOVE ends, so set `proxy_read_timeout` longer than your slowest retrieve.
+
 ## What the gateway already does
 
-- Validates all inbound request fields with Pydantic (IP, port range,
-  AE title charset, patient ID, modality codes).
-- Never returns Python exception text or stack traces to HTTP clients;
-  unhandled errors return a generic message with a `correlation_id`
-  for operator lookup.
-- Uses pynetdicom's native per-association timeouts; no mutation of
-  the process-wide socket default.
-- Runs as a non-root user inside the provided Docker image.
+- It validates every inbound request field with Pydantic. The rules cover the PACS address, port range, AE title characters, patient ID and modality codes.
+- It never returns Python exception text or stack traces to HTTP clients. Unhandled errors return a generic message, with a `correlation_id` for operators to look up. A 400 response does return the validation message and the value sent.
+- It uses the native pynetdicom timeouts for each association, and does not change the process-wide socket default.
+- It runs as a non-root user inside the provided Docker image.
