@@ -99,7 +99,7 @@ For 207, `status` is `partial` and `message` is `Operation completed with errors
 | 500 | Unexpected server error |
 | 502 | The DICOM operation failed, such as a rejected association or a network error |
 
-Every response has an `X-Correlation-ID` header. The bodies of 400, 500 and 502 responses also carry a `correlation_id`, but the body of a 404 does not. For 500 and 502, use the ID to find the error in the server logs. The gateway does not log a 400, so read its `errors` list instead.
+Every response has an `X-Correlation-ID` header. The bodies of 400, 500 and 502 responses also carry a `correlation_id`, but the body of a 404 does not. For 500 and 502, use the ID to find the error in the server logs. The gateway does not log the reason for a 400, so read its `errors` list instead.
 
 An error body has this form:
 
