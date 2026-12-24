@@ -83,6 +83,7 @@ A `/qr` request stays open until its last C-MOVE ends, so set `proxy_read_timeou
 ## What the gateway already does
 
 - It validates every inbound request field with Pydantic. The rules cover the PACS address, port range, AE title characters, patient ID and modality codes.
+- It sends a patient ID to the PACS only in characters that arrive unchanged, so an ID cannot turn into a wildcard search. It then checks that [every study returned](docs/reference.md#patient-id-check) has that ID, and stops the request if one does not.
 - It never returns Python exception text or stack traces to HTTP clients. Unhandled errors return a generic message, with a `correlation_id` for operators to look up. A 400 response does return the validation message and the value sent.
 - It uses the native pynetdicom timeouts for each association, and does not change the process-wide socket default.
 - It runs as a non-root user inside the provided Docker image.

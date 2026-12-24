@@ -27,8 +27,8 @@ This reference covers the code on `main`, which can be ahead of the latest relea
 | `pacs_port` | integer, 1 to 65535 | yes | TCP port of the PACS |
 | `pacs_ae_title` | string, 1 to 16 characters | yes | AE title of the PACS |
 | `c_find_ae_title` | string, 1 to 16 characters | yes | AE title that the gateway uses as the C-FIND SCU, and as the C-MOVE SCU for `/qr` |
-| `patient_id` | string, 1 to 64 characters | yes | Patient ID, without `*`, `?`, `\` or control characters |
-| `modalities` | string array | no | Restrict by modality, such as `["CT","MR"]`. The gateway converts the codes to upper case |
+| `patient_id` | string, 1 to 64 characters | yes | Patient ID, in [printable ASCII](#patient-id-check) without `*`, `?` or `\` |
+| `modalities` | string array | no | Restrict by modality, such as `["CT","MR"]`. The gateway converts the codes to upper case, and checks each study that the PACS returns |
 | `max_years_old` | integer, 1 to 200 | no | Drop studies older than this many years, and studies with no valid date |
 | `max_results` | integer, 1 to 1000 | no | Return at most this many of the most recent studies. Undated studies are the first to go |
 
@@ -36,7 +36,7 @@ AE titles may hold letters, digits, spaces, `_`, `-` and `.` only. The gateway t
 
 ### Response
 
-A match returns 200, with the newest study first and any undated studies last:
+A match returns 200, with the newest study first by date and time. Studies with no valid time come last for their day, and undated studies come last of all:
 
 ```json
 {
@@ -63,6 +63,14 @@ A match returns 200, with the newest study first and any undated studies last:
 ```
 
 A field that the PACS does not return is an empty string, or an empty list for `ModalitiesInStudy`.
+
+### Patient ID check
+
+The gateway sends the patient ID exactly as the request gives it, so it accepts printable ASCII only. DICOM treats `*` and `?` as wildcards and `\` as a separator, and the query declares no character set for accented or other letters.
+
+Every study that the PACS returns must carry the same patient ID. The gateway compares each character, including case and leading zeros, and ignores only the spaces at either end. `AB-123` does not match `ab-123`, and `00123` does not match `123`.
+
+If one study has a different patient ID, or none, the whole request returns 502 and `/qr` retrieves nothing. The gateway makes this check before it applies any filter. The message and the gateway's own log lines never contain the other ID, but the pynetdicom logs that `DICOM_DEBUG` turns on do.
 
 ## Query and retrieve: `POST /qr`
 
@@ -91,22 +99,35 @@ For 207, `status` is `partial` and `message` gives the outcome:
 | `message` | Meaning |
 |---|---|
 | `Operation completed with warnings` | The destination stored every study in full, but at least one with warnings |
-| `Operation completed with errors` | The destination stored at least one study in full, but not all of them |
+| `Operation completed, but not every study is confirmed as stored` | No study failed, but for at least one the PACS did not say how many images it sent. Check the destination |
+| `Operation completed with errors` | At least one study failed, but the destination stored at least one in full, or may have |
 
-`success_count` leaves out studies stored with warnings, so it can be 0 in a 207. The response does not name the studies that failed or had warnings, but the gateway logs the UID of each one.
+`success_count` leaves out unconfirmed studies and those stored with warnings, so it can be 0 in a 207. The response does not name these studies or the failed ones, but the gateway logs the UID of each.
 
-When the PACS confirms no study as stored in full, `/qr` returns 502 with the error body below, which has no counts or `study_details`. Some images may still have reached the destination.
+When every study fails, `/qr` returns 502 with the error body below, which has no counts or `study_details`. Some images may still have reached the destination.
+
+### How the gateway judges a retrieve
+
+A PACS can report success when it sent no images, so the gateway also reads the counts that come with the final status. If the PACS leaves a count out, the gateway uses the last one from its progress responses.
+
+| Final status | Counts | Result |
+|---|---|---|
+| `0x0000` | At least one image completed, and none failed or no failed count | Stored |
+| `0x0000` | No completed count, and none failed or no failed count | Unconfirmed |
+| `0xB000` | None failed, and at least one image completed or gave a warning | Stored with warnings |
+| `0xB000` | None failed, with no completed or warning count | Unconfirmed |
+| Any other case | Any | Failed |
 
 ## Status codes
 
 | Code | Meaning |
 |---|---|
 | 200 | Success |
-| 207 | The destination stored at least one study in full, but some studies failed or had warnings |
-| 400 | Invalid request. The `errors` list names each field, the problem and the value sent |
+| 207 | The destination stored at least one study in full, or may have, but the response is not a clean success |
+| 400 | Invalid request. The `errors` list names each field, the problem and the value sent. A number such as `Infinity` comes back as a string |
 | 404 | No studies matched the query |
 | 500 | Unexpected server error |
-| 502 | The DICOM operation failed, such as a rejected association, a network error or a retrieve in which the PACS confirmed no study as stored in full |
+| 502 | The DICOM operation failed. Examples are a rejected association, a network error, a study for a different patient, and a retrieve in which every study failed |
 
 Every response has an `X-Correlation-ID` header. The bodies of 400, 500 and 502 responses also carry a `correlation_id`, but the body of a 404 does not. For 500 and 502, use the ID to find the error in the server logs. The gateway does not log the reason for a 400, so read its `errors` list instead.
 
@@ -143,11 +164,10 @@ The port is not a setting. `make run` and the Docker image both pass `--port 600
 | Limit | Effect |
 |---|---|
 | Queries use the Study Root model at study level, by patient ID only | No search by accession number, date or name |
-| A PACS answers `0xFF01` when it does not support an optional key, such as the one for `modalities` | The gateway applies `modalities` to those matches itself, and returns 502 if one names no modality. Other fields may be empty |
+| A PACS can ignore an optional key, such as the one for `modalities` | The gateway applies `modalities` to every study itself, and returns 502 if one names no modality. Other fields may be empty |
 | pynetdicom 2.x opens IPv4 sockets only | A request with an IPv6 address passes validation, then returns 502 |
 | `/qr` keeps the HTTP request open until the last C-MOVE ends | A client or proxy with a short timeout may give up first |
 | A C-MOVE that gets no response within `DIMSE_TIMEOUT` ends the association | That study and all those after it count as failed |
-| `success_count` counts only a C-MOVE that ends with `0x0000` | A study that ends with `0xB000` and a failed count of 0 has warnings. A study with any other status, or with no failed count, counts as failed |
 | The gateway does not support DICOM TLS | The gateway sends PACS traffic without encryption |
 
 ## Glossary
@@ -156,6 +176,7 @@ The port is not a setting. `make run` and the Docker image both pass `--port 600
 |---|---|
 | ACSE | Association Control Service Element, the part of DICOM that opens and closes associations |
 | AE | Application Entity, a DICOM system on the network. Its AE title is its name |
+| ASCII | American Standard Code for Information Interchange, the basic Latin letters, digits and symbols |
 | Association | The connection that two DICOM systems negotiate before they exchange messages |
 | C-FIND | The DICOM operation that searches a PACS |
 | C-MOVE | The DICOM operation that asks a PACS to send studies to a destination |

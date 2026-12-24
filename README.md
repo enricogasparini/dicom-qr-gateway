@@ -20,7 +20,8 @@ The gateway translates HTTP and JSON requests into the DICOM network operations 
 - `GET /health` shows that the service is up, and `GET /version` gives its version.
 - FastAPI generates **OpenAPI documentation** at `/docs` (Swagger UI) and `/redoc`.
 - Errors come back as structured JSON that never leaks exception details, and every response has a **correlation ID** header.
-- Pydantic validates each request with rules that suit DICOM, covering AE titles, the PACS address, the port range and modality codes.
+- Pydantic validates each request with rules that suit DICOM, covering AE titles, the PACS address, the port range, the patient ID and modality codes.
+- The gateway stops, and retrieves nothing, if any study that the PACS returns has a different patient ID.
 - One C-FIND over one association covers several modalities, so each query takes one round trip.
 - Timeouts use the native pynetdicom settings, with no thread-based cancellation.
 - The slim Docker image runs as a non-root user and has a built-in health check.
@@ -89,8 +90,8 @@ This example matches the [sample PACS](samples/pacs/README.md). Inside a contain
 ## How a request flows
 
 1. FastAPI validates the JSON body against the Pydantic models in `api/schemas.py`.
-2. `services/qr_service.py` asks `services/dicom_client.py` for a study-level C-FIND by patient ID. The PACS filters by modality. If it reports that it cannot, the gateway checks the modality itself.
-3. The service drops studies older than `max_years_old`, sorts the rest with the newest first and keeps at most `max_results`.
+2. `services/qr_service.py` asks `services/dicom_client.py` for a study-level C-FIND by patient ID. The gateway checks the patient ID and the modality of every match.
+3. The service drops studies older than `max_years_old`, sorts the rest by date and time with the newest first and keeps at most `max_results`.
 4. `services/study_mapper.py` turns each DICOM dataset into the JSON that the caller receives.
 5. For `/qr`, the client opens a second association and sends one C-MOVE at a time, for each study.
 
