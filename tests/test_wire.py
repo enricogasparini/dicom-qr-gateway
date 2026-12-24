@@ -1,0 +1,305 @@
+"""End-to-end tests against real pynetdicom servers on localhost.
+
+They read the bytes that a PACS receives, so a value that changes on its way to the
+network cannot pass unseen. All patients and studies here are synthetic.
+"""
+
+from __future__ import annotations
+
+import logging
+from types import SimpleNamespace
+
+import pytest
+from pydicom.dataset import Dataset, FileMetaDataset
+from pydicom.uid import ExplicitVRLittleEndian, generate_uid
+from pynetdicom import AE, evt
+from pynetdicom.sop_class import (  # type: ignore[attr-defined]
+    SecondaryCaptureImageStorage,
+    StudyRootQueryRetrieveInformationModelFind,
+    StudyRootQueryRetrieveInformationModelMove,
+)
+
+from services import dicom_client
+from services.dicom_client import DicomOperationError
+
+PATIENT = "AB-123"
+OTHER_PATIENT = "ABX123"
+
+
+def _study(patient_id: str | None, uid: str | None, **values: object) -> Dataset:
+    ds = Dataset()
+    ds.QueryRetrieveLevel = "STUDY"
+    if patient_id is not None:
+        ds.PatientID = patient_id
+    if uid is not None:
+        ds.StudyInstanceUID = uid
+    ds.StudyDate = "20240101"
+    ds.ModalitiesInStudy = "CT"
+    for name, value in values.items():
+        setattr(ds, name, value)
+    return ds
+
+
+def _image() -> Dataset:
+    ds = Dataset()
+    ds.SOPClassUID = SecondaryCaptureImageStorage
+    ds.SOPInstanceUID = generate_uid()
+    ds.PatientID = PATIENT
+    ds.file_meta = FileMetaDataset()
+    ds.file_meta.TransferSyntaxUID = ExplicitVRLittleEndian
+    ds.is_little_endian = True
+    ds.is_implicit_VR = False
+    return ds
+
+
+def _element(raw: bytes, group: int, element: int) -> bytes | None:
+    """Return the value of one element from an Implicit VR Little Endian identifier."""
+    position = 0
+    while position < len(raw):
+        tag = (
+            int.from_bytes(raw[position : position + 2], "little"),
+            int.from_bytes(raw[position + 2 : position + 4], "little"),
+        )
+        length = int.from_bytes(raw[position + 4 : position + 8], "little")
+        if tag == (group, element):
+            return raw[position + 8 : position + 8 + length]
+        position += 8 + length
+    return None
+
+
+@pytest.fixture
+def pacs():
+    """A PACS that answers with ``matches`` and sends ``images`` for each C-MOVE."""
+    state = SimpleNamespace(matches=[], find_status=0xFF00, images=1, finds=[], moves=[], stored=[])
+
+    def on_find(event):
+        state.finds.append(event.request.Identifier.getvalue())
+        for match in state.matches:
+            yield state.find_status, match
+
+    def on_move(event):
+        state.moves.append(event.request.Identifier.getvalue())
+        yield "127.0.0.1", state.destination_port
+        yield state.images
+        for _ in range(state.images):
+            yield 0xFF00, _image()
+
+    def on_store(event):
+        state.stored.append(event.request.AffectedSOPInstanceUID)
+        return 0x0000
+
+    destination_ae = AE(ae_title="DEST")
+    destination_ae.add_supported_context(SecondaryCaptureImageStorage, ExplicitVRLittleEndian)
+    destination = destination_ae.start_server(
+        ("127.0.0.1", 0), block=False, evt_handlers=[(evt.EVT_C_STORE, on_store)]
+    )
+    ae = AE(ae_title="PACS")
+    ae.add_supported_context(StudyRootQueryRetrieveInformationModelFind)
+    ae.add_supported_context(StudyRootQueryRetrieveInformationModelMove)
+    ae.add_requested_context(SecondaryCaptureImageStorage, ExplicitVRLittleEndian)
+    server = ae.start_server(
+        ("127.0.0.1", 0),
+        block=False,
+        evt_handlers=[(evt.EVT_C_FIND, on_find), (evt.EVT_C_MOVE, on_move)],
+    )
+    state.destination_port = destination.server_address[1]
+    state.port = server.server_address[1]
+    yield state
+    server.shutdown()
+    destination.shutdown()
+
+
+def _body(pacs, **overrides: object) -> dict[str, object]:
+    return {
+        "pacs_ip": "127.0.0.1",
+        "pacs_port": pacs.port,
+        "pacs_ae_title": "PACS",
+        "c_find_ae_title": "GATEWAY",
+        "c_move_ae_title": "DEST",
+        "patient_id": PATIENT,
+        **overrides,
+    }
+
+
+def _find(pacs, patient_id: str, modalities: list[str] | None = None) -> list[Dataset]:
+    return dicom_client.c_find_studies(
+        pacs_ip="127.0.0.1",
+        pacs_port=pacs.port,
+        pacs_ae_title="PACS",
+        scu_ae_title="GATEWAY",
+        patient_id=patient_id,
+        modalities=modalities,
+    )
+
+
+def test_the_patient_id_reaches_the_pacs_unchanged_and_the_images_arrive(client, pacs):
+    pacs.matches = [_study(PATIENT, "1.2.1")]
+    pacs.images = 2
+    r = client.post("/qr", json=_body(pacs))
+    assert r.status_code == 200
+    assert r.json()["success_count"] == 1
+    assert [_element(raw, 0x0010, 0x0020) for raw in pacs.finds] == [b"AB-123"]
+    assert [_element(raw, 0x0010, 0x0020) for raw in pacs.moves] == [b"AB-123"]
+    assert [_element(raw, 0x0020, 0x000D) for raw in pacs.moves] == [b"1.2.1\x00"]
+    assert len(pacs.stored) == 2
+
+
+@pytest.mark.parametrize(
+    "patient_id", ["AB\u2013123", "AB\uff0d123", "\uff11\uff12\uff13", "M\u00dc1"]
+)
+def test_an_id_outside_ascii_never_reaches_the_pacs(client, pacs, patient_id):
+    pacs.matches = [_study(PATIENT, "1.2.1"), _study(OTHER_PATIENT, "1.2.2")]
+    r = client.post("/qr", json=_body(pacs, patient_id=patient_id))
+    assert r.status_code == 400
+    assert pacs.finds == []
+    assert pacs.moves == []
+
+
+@pytest.mark.parametrize(
+    ("patient_id", "modalities"), [("AB\u2013123", None), (PATIENT, ["C\u2013"])]
+)
+def test_the_client_refuses_to_send_text_that_dicom_would_change(pacs, patient_id, modalities):
+    # The HTTP layer rejects these first. This guard is for any other caller.
+    with pytest.raises(DicomOperationError, match="cannot be sent"):
+        _find(pacs, patient_id, modalities)
+    assert pacs.finds == []
+
+
+def test_the_client_never_moves_with_text_that_dicom_would_change(pacs):
+    result = dicom_client.c_move_studies(
+        pacs_ip="127.0.0.1",
+        pacs_port=pacs.port,
+        pacs_ae_title="PACS",
+        scu_ae_title="GATEWAY",
+        move_destination_ae="DEST",
+        patient_id="AB\u2013123",
+        study_instance_uids=["1.2.1"],
+    )
+    assert (result.success_count, result.total_count) == (0, 1)
+    assert pacs.moves == []
+
+
+@pytest.mark.parametrize("position", [0, 1, 2])
+@pytest.mark.parametrize(
+    ("requested", "returned"),
+    [
+        (PATIENT, OTHER_PATIENT),
+        (PATIENT, PATIENT.lower()),
+        ("00123", "123"),
+        ("123", "00123"),
+        (PATIENT, None),
+        (PATIENT, ""),
+        (PATIENT, [PATIENT, OTHER_PATIENT]),
+    ],
+)
+def test_a_match_for_another_patient_stops_the_request(
+    client, pacs, caplog, requested, returned, position
+):
+    pacs.matches = [_study(requested, f"1.2.{n}") for n in range(2)]
+    wrong = _study(None, "1.2.9", PatientName="OTHER^PATIENT")
+    if returned is not None:
+        wrong.PatientID = returned
+    pacs.matches.insert(position, wrong)
+    with caplog.at_level(logging.INFO):
+        r = client.post("/qr", json=_body(pacs, patient_id=requested))
+    assert r.status_code == 502
+    assert r.json()["operation"] == "C-FIND"
+    if returned and isinstance(returned, str):
+        assert r.json()["message"].endswith("or the same ID written another way")
+    assert pacs.moves == []
+    assert pacs.stored == []
+    if isinstance(returned, str) and returned not in ("", "123"):
+        assert returned not in r.text
+        assert returned not in caplog.text
+    assert "OTHER^PATIENT" not in r.text + caplog.text
+
+
+def test_a_filter_does_not_hide_a_match_for_another_patient(client, pacs):
+    wrong = _study(OTHER_PATIENT, "1.2.9", ModalitiesInStudy="US", StudyDate="19900101")
+    pacs.matches = [_study(PATIENT, "1.2.1"), wrong]
+    r = client.post("/qr", json=_body(pacs, modalities=["CT"], max_years_old=200, max_results=1))
+    assert r.status_code == 502
+    assert pacs.moves == []
+
+
+def test_padding_around_the_returned_patient_id_does_not_matter(client, pacs):
+    pacs.matches = [_study(f"  {PATIENT}   ", "1.2.1")]
+    assert client.post("/qr", json=_body(pacs)).status_code == 200
+
+
+@pytest.mark.parametrize("uid", [None, "", " "])
+def test_a_match_without_a_study_uid_is_a_pacs_error(client, pacs, uid):
+    pacs.matches = [_study(PATIENT, "1.2.1"), _study(PATIENT, uid)]
+    body = _body(pacs)
+    del body["c_move_ae_title"]
+    r = client.post("/q", json=body)
+    assert r.status_code == 502
+    assert r.json()["message"] == "PACS returned a study without a Study Instance UID"
+
+
+def test_the_modality_filter_applies_to_a_plain_pending_match(client, pacs):
+    pacs.matches = [
+        _study(PATIENT, "1.2.1", ModalitiesInStudy=["SR", "CT"]),
+        _study(PATIENT, "1.2.2", ModalitiesInStudy="US"),
+    ]
+    r = client.post("/qr", json=_body(pacs, modalities=["CT"]))
+    assert r.status_code == 200
+    assert [_element(raw, 0x0020, 0x000D) for raw in pacs.moves] == [b"1.2.1\x00"]
+
+
+def test_a_success_that_sent_no_image_is_a_failure(client, pacs):
+    pacs.matches = [_study(PATIENT, "1.2.1")]
+    pacs.images = 0
+    r = client.post("/qr", json=_body(pacs))
+    assert len(pacs.moves) == 1
+    assert pacs.stored == []
+    assert r.status_code == 502
+    assert r.json()["operation"] == "C-MOVE"
+
+
+ISSUER_ERROR = "PACS returned studies that do not share one issuer of the patient ID"
+
+
+def test_the_query_asks_for_the_issuer(client, pacs):
+    pacs.matches = [_study(PATIENT, "1.2.1", IssuerOfPatientID="SITE-A")]
+    assert client.post("/qr", json=_body(pacs)).status_code == 200
+    assert [_element(raw, 0x0010, 0x0021) for raw in pacs.finds] == [b""]
+
+
+@pytest.mark.parametrize(
+    "issuers",
+    [("SITE-A", "SITE-B"), ("SITE-A", None), (None, "SITE-A"), ("SITE-A", ""), ("a", "A")],
+)
+@pytest.mark.parametrize("filters", [{}, {"modalities": ["CT"], "max_results": 1}])
+def test_one_id_from_two_issuers_stops_the_request(client, pacs, caplog, issuers, filters):
+    for number, issuer in enumerate(issuers):
+        study = _study(PATIENT, f"1.2.{number}", ModalitiesInStudy=["CT", "US"][number])
+        if issuer is not None:
+            study.IssuerOfPatientID = issuer
+        pacs.matches.append(study)
+    r = client.post("/qr", json=_body(pacs, **filters))
+    assert r.status_code == 502
+    assert r.json()["message"] == ISSUER_ERROR
+    assert "SITE" not in r.text + caplog.text
+    assert pacs.moves == []
+
+
+@pytest.mark.parametrize("issuers", [("SITE-A", " SITE-A "), (None, ""), (None, None)])
+def test_one_issuer_or_none_at_all_is_accepted(client, pacs, issuers):
+    for number, issuer in enumerate(issuers):
+        study = _study(PATIENT, f"1.2.{number}")
+        if issuer is not None:
+            study.IssuerOfPatientID = issuer
+        pacs.matches.append(study)
+    r = client.post("/qr", json=_body(pacs))
+    assert r.status_code == 200
+    assert len(pacs.moves) == 2
+
+
+def test_a_study_that_the_pacs_returns_twice_moves_once(client, pacs):
+    pacs.matches = [_study(PATIENT, uid) for uid in ("1.2.1", "1.2.2", "1.2.1")]
+    r = client.post("/qr", json=_body(pacs))
+    assert r.status_code == 200
+    assert r.json()["total_count"] == 2
+    assert len(r.json()["study_details"]) == 2
+    assert [_element(raw, 0x0020, 0x000D) for raw in pacs.moves] == [b"1.2.1\x00", b"1.2.2\x00"]

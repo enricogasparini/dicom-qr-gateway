@@ -19,6 +19,7 @@ from api.schemas import (
     WarningResponse,
 )
 from services import qr_service
+from services.dicom_client import DicomOperationError
 
 logger = logging.getLogger(__name__)
 
@@ -71,18 +72,30 @@ def query_and_retrieve(
     outcome = qr_service.query_and_retrieve(payload)
     if outcome.total_count == 0:
         return _no_studies_response(payload.patient_id)
+    if outcome.stored_count + outcome.unconfirmed_count == 0:
+        raise DicomOperationError(
+            "C-MOVE",
+            f"PACS did not confirm that any study was stored in full (0 of {outcome.total_count})",
+        )
+
+    if outcome.all_succeeded:
+        message = "Operation completed successfully"
+    elif outcome.stored_count == outcome.total_count:
+        message = "Operation completed with warnings"
+    elif outcome.stored_count + outcome.unconfirmed_count == outcome.total_count:
+        message = "Operation completed, but not every study is confirmed as stored"
+    else:
+        message = "Operation completed with errors"
 
     response.status_code = (
         status.HTTP_200_OK if outcome.all_succeeded else status.HTTP_207_MULTI_STATUS
     )
     return MoveResponse(
         status="ok" if outcome.all_succeeded else "partial",
-        message=(
-            "Operation completed successfully"
-            if outcome.all_succeeded
-            else "Operation completed with errors"
-        ),
+        message=message,
         success_count=outcome.success_count,
+        warning_count=outcome.warning_count,
+        unconfirmed_count=outcome.unconfirmed_count,
         total_count=outcome.total_count,
         patient_id=payload.patient_id,
         study_details=outcome.studies,
