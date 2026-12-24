@@ -9,6 +9,7 @@ layer up, in :mod:`api.endpoints`.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any
@@ -19,6 +20,8 @@ from services.study_mapper import dataset_to_study_details
 
 logger = logging.getLogger(__name__)
 
+_STUDY_TIME_RE = re.compile(r"\d{2}(\d{2}(\d{2}(\.\d{1,6})?)?)?")
+
 
 @dataclass
 class QueryOutcome:
@@ -28,7 +31,7 @@ class QueryOutcome:
 
     @property
     def study_instance_uids(self) -> list[str]:
-        return [s.StudyInstanceUID for s in self.studies if s.StudyInstanceUID]
+        return [s.StudyInstanceUID for s in self.studies]
 
 
 @dataclass
@@ -39,6 +42,7 @@ class MoveOutcome:
     total_count: int
     studies: list[StudyDetails]
     warning_count: int = 0
+    unconfirmed_count: int = 0
 
     @property
     def all_succeeded(self) -> bool:
@@ -71,6 +75,15 @@ def _parse_study_date(value: str) -> date | None:
         return None
 
 
+def _study_time_key(value: Any) -> str:
+    """Return a DICOM ``StudyTime`` (HH[MM[SS[.F]]]) that sorts as text.
+
+    An absent or invalid time gives an empty string, which sorts first.
+    """
+    text = str(value or "").strip().replace(":", "")
+    return text if _STUDY_TIME_RE.fullmatch(text) else ""
+
+
 def filter_and_sort_studies(
     datasets: list[Any],
     *,
@@ -78,19 +91,18 @@ def filter_and_sort_studies(
     max_results: int | None = None,
     today: date | None = None,
 ) -> list[Any]:
-    """Filter by age and sort by StudyDate descending, applying ``max_results``.
+    """Filter by age, sort with the newest first and apply ``max_results``.
 
     ``today`` is injectable for deterministic testing. Datasets without
     a valid ``StudyDate`` are kept only when ``max_years_old`` is not
-    set, and sort last when ``max_results`` is applied.
+    set, and sort last when ``max_results`` is applied. A study without a
+    valid ``StudyTime`` sorts after the timed studies of the same day.
     """
     today = today or date.today()
     cutoff = _years_before(today, max_years_old) if max_years_old is not None else None
 
     filtered: list[tuple[date | None, Any]] = []
     for ds in datasets:
-        if ds is None or not getattr(ds, "StudyInstanceUID", None):
-            continue
         study_date = _parse_study_date(getattr(ds, "StudyDate", "") or "")
         if cutoff is not None and (study_date is None or study_date < cutoff):
             continue
@@ -98,7 +110,7 @@ def filter_and_sort_studies(
 
     dated = sorted(
         ((d, ds) for d, ds in filtered if d is not None),
-        key=lambda t: t[0],
+        key=lambda t: (t[0], _study_time_key(getattr(t[1], "StudyTime", ""))),
         reverse=True,
     )
     undated = [ds for d, ds in filtered if d is None]
@@ -146,4 +158,5 @@ def query_and_retrieve(request: RetrieveRequest) -> MoveOutcome:
         total_count=move.total_count,
         studies=query.studies,
         warning_count=move.warning_count,
+        unconfirmed_count=move.unconfirmed_count,
     )

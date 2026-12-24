@@ -6,7 +6,6 @@ from datetime import date
 from unittest.mock import patch
 
 import pytest
-from pydicom.dataset import Dataset
 
 from services import dicom_client, qr_service
 
@@ -43,13 +42,6 @@ class TestFilterAndSortStudies:
     def test_empty_input(self):
         assert qr_service.filter_and_sort_studies([]) == []
 
-    def test_drops_none_and_missing_uid(self):
-        ds_ok = make_dataset(StudyInstanceUID="1", StudyDate="20240101")
-        ds_no_uid = Dataset()
-        ds_no_uid.StudyDate = "20240101"
-        out = qr_service.filter_and_sort_studies([None, ds_no_uid, ds_ok])
-        assert [d.StudyInstanceUID for d in out] == ["1"]
-
     def test_max_years_old_filters_old_studies(self):
         today = date(2024, 6, 1)
         recent = make_dataset(StudyInstanceUID="new", StudyDate="20230101")
@@ -77,6 +69,20 @@ class TestFilterAndSortStudies:
         c = make_dataset(StudyInstanceUID="c", StudyDate="20220101")
         out = qr_service.filter_and_sort_studies([a, b, c])
         assert [d.StudyInstanceUID for d in out] == ["b", "c", "a"]
+
+    def test_same_day_studies_sort_by_time_desc(self):
+        times = {"a": "080000", "b": "17", "c": "170000.5", "d": "", "e": "0900", "f": "17:30:00"}
+        datasets = [make_dataset(StudyInstanceUID=u, StudyTime=t) for u, t in times.items()]
+        datasets.append(make_dataset(StudyInstanceUID="next-day", StudyDate="20240102"))
+        out = qr_service.filter_and_sort_studies(datasets)
+        assert [d.StudyInstanceUID for d in out] == ["next-day", "f", "c", "b", "e", "a", "d"]
+
+    @pytest.mark.parametrize("unusable", ["", None, "noon", ["080000", "170000"]])
+    def test_max_results_keeps_a_timed_study_before_one_without_a_usable_time(self, unusable):
+        untimed = make_dataset(StudyInstanceUID="untimed", StudyTime=unusable)
+        timed = make_dataset(StudyInstanceUID="timed", StudyTime="000100")
+        out = qr_service.filter_and_sort_studies([untimed, timed], max_results=1)
+        assert [d.StudyInstanceUID for d in out] == ["timed"]
 
     def test_max_results_applied_after_sort(self):
         datasets = [

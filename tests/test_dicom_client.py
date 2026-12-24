@@ -16,6 +16,17 @@ def _status(code: int):
     return SimpleNamespace(Status=code)
 
 
+def _counts(code: int, completed=None, failed=None, warning=None):
+    """A C-MOVE status with the sub-operation counts that the PACS sent."""
+    sent = {"Completed": completed, "Failed": failed, "Warning": warning}
+    status = Dataset()
+    status.Status = code
+    for name, value in sent.items():
+        if value is not None:
+            setattr(status, f"NumberOf{name}Suboperations", value)
+    return status
+
+
 def _make_ae_with_assoc(assoc: MagicMock) -> MagicMock:
     ae = MagicMock()
     ae.associate.return_value = assoc
@@ -48,6 +59,7 @@ class TestCFindStudies:
 
     def _ds(self, uid: str = "1.2.3") -> Dataset:
         ds = Dataset()
+        ds.PatientID = "P1"
         ds.StudyInstanceUID = uid
         return ds
 
@@ -67,7 +79,8 @@ class TestCFindStudies:
         assoc.release.assert_called_once()
 
     def test_multiple_pending_then_success(self):
-        ds1, ds2 = self._ds("a"), self._ds("b")
+        ds1 = self._ds_with_modalities("a", "CT")
+        ds2 = self._ds_with_modalities("b", "CT")
         assoc = self._assoc(
             [
                 (_status(0xFF00), ds1),
@@ -125,15 +138,16 @@ class TestCFindStudies:
         ds.ModalitiesInStudy = modalities
         return ds
 
-    def test_unsupported_key_match_is_kept_only_for_a_requested_modality(self):
+    @pytest.mark.parametrize("code", [0xFF00, 0xFF01])
+    def test_match_is_kept_only_for_a_requested_modality(self, code):
         ct = self._ds_with_modalities("ct", "CT")
         mixed = self._ds_with_modalities("mixed", ["SR", "MR"])
         other = self._ds_with_modalities("other", ["US", "SR"])
         out = self._find(
             [
-                (_status(0xFF01), ct),
-                (_status(0xFF01), other),
-                (_status(0xFF01), mixed),
+                (_status(code), ct),
+                (_status(code), other),
+                (_status(code), mixed),
                 (_status(0x0000), None),
             ],
             ["CT", "MR"],
@@ -142,26 +156,22 @@ class TestCFindStudies:
 
     @pytest.mark.parametrize("returned", [" CT ", ["MR", "CT "], ["MR", " CT"], "ct", "Ct"])
     def test_padding_and_case_do_not_drop_a_requested_modality(self, returned):
-        ds = Dataset()
-        ds.ModalitiesInStudy = returned
+        ds = self._ds_with_modalities("a", returned)
         assert self._find([(_status(0xFF01), ds), (_status(0x0000), None)], ["CT"]) == [ds]
 
+    @pytest.mark.parametrize("code", [0xFF00, 0xFF01])
     @pytest.mark.parametrize("returned", ["absent", "", None, []])
-    def test_unsupported_key_match_without_modality_raises(self, returned):
+    def test_match_without_modality_raises(self, returned, code):
         ds = self._ds()
         if returned != "absent":
             ds.ModalitiesInStudy = returned
-        with pytest.raises(DicomOperationError, match="cannot filter by modality"):
-            self._find([(_status(0xFF01), ds), (_status(0x0000), None)], ["CT"])
+        with pytest.raises(DicomOperationError, match="without a modality"):
+            self._find([(_status(code), ds), (_status(0x0000), None)], ["CT"])
 
-    def test_unsupported_key_match_needs_no_modality_without_a_filter(self):
+    @pytest.mark.parametrize("code", [0xFF00, 0xFF01])
+    def test_match_needs_no_modality_without_a_filter(self, code):
         ds = self._ds()
-        assert self._find([(_status(0xFF01), ds), (_status(0x0000), None)], None) == [ds]
-
-    def test_supported_key_match_is_not_filtered_again(self):
-        ds1, ds2 = self._ds("a"), self._ds_with_modalities("b", "MR")
-        responses = [(_status(0xFF00), ds1), (_status(0xFF00), ds2), (_status(0x0000), None)]
-        assert self._find(responses, ["CT"]) == [ds1, ds2]
+        assert self._find([(_status(code), ds), (_status(0x0000), None)], None) == [ds]
 
     def test_association_rejected(self):
         assoc = self._assoc([], established=False)
@@ -230,18 +240,9 @@ class TestCFindStudies:
         # Release must still be called.
         assoc.release.assert_called_once()
 
-    def test_pending_with_none_dataset_is_skipped(self):
-        assoc = self._assoc([(_status(0xFF00), None), (_status(0x0000), None)])
-        ae = _make_ae_with_assoc(assoc)
-        with patch.object(dicom_client, "AE", return_value=ae):
-            out = dicom_client.c_find_studies(
-                pacs_ip="10.0.0.1",
-                pacs_port=104,
-                pacs_ae_title="P",
-                scu_ae_title="F",
-                patient_id="P1",
-            )
-        assert out == []
+    def test_unreadable_match_raises(self):
+        with pytest.raises(DicomOperationError, match="cannot read"):
+            self._find([(_status(0xFF00), None), (_status(0x0000), None)], None)
 
     def test_release_failure_is_swallowed(self):
         assoc = self._assoc([(_status(0x0000), None)])
@@ -282,7 +283,7 @@ class TestCMoveStudies:
         ae_cls.assert_not_called()
 
     def test_all_successful(self):
-        assoc = self._assoc([(_status(0x0000), None)])
+        assoc = self._assoc([(_counts(0x0000, completed=1, failed=0), None)])
         ae = _make_ae_with_assoc(assoc)
         with patch.object(dicom_client, "AE", return_value=ae):
             result = dicom_client.c_move_studies(
@@ -301,7 +302,7 @@ class TestCMoveStudies:
         assoc = MagicMock()
         assoc.is_established = True
         assoc.send_c_move.side_effect = [
-            iter([(_status(0x0000), None)]),
+            iter([(_counts(0x0000, completed=1, failed=0), None)]),
             iter([(_status(0xC000), None)]),
         ]
         ae = _make_ae_with_assoc(assoc)
@@ -318,20 +319,10 @@ class TestCMoveStudies:
         assert result.success_count == 1
         assert result.total_count == 2
 
-    @pytest.mark.parametrize(
-        ("counts", "warnings"),
-        [
-            ({"NumberOfFailedSuboperations": 0, "NumberOfWarningSuboperations": 3}, 1),
-            ({"NumberOfFailedSuboperations": 1, "NumberOfWarningSuboperations": 2}, 0),
-            ({"NumberOfFailedSuboperations": None}, 0),
-            ({}, 0),
-        ],
-    )
-    def test_warning_status_is_stored_in_full_only_with_no_failures(self, counts, warnings):
-        assoc = self._assoc([(SimpleNamespace(Status=0xB000, **counts), None)])
-        ae = _make_ae_with_assoc(assoc)
-        with patch.object(dicom_client, "AE", return_value=ae):
-            result = dicom_client.c_move_studies(
+    def _move(self, *statuses):
+        assoc = self._assoc([(status, None) for status in statuses])
+        with patch.object(dicom_client, "AE", return_value=_make_ae_with_assoc(assoc)):
+            return dicom_client.c_move_studies(
                 pacs_ip="10.0.0.1",
                 pacs_port=104,
                 pacs_ae_title="P",
@@ -340,13 +331,67 @@ class TestCMoveStudies:
                 patient_id="P1",
                 study_instance_uids=["u1"],
             )
-        assert result == MoveResult(success_count=0, total_count=1, warning_count=warnings)
+
+    STORED = MoveResult(success_count=1, total_count=1)
+    WARNED = MoveResult(success_count=0, total_count=1, warning_count=1)
+    UNCONFIRMED = MoveResult(success_count=0, total_count=1, unconfirmed_count=1)
+    FAILED = MoveResult(success_count=0, total_count=1)
+
+    @pytest.mark.parametrize(
+        ("counts", "expected"),
+        [
+            ({"completed": 3, "failed": 0}, STORED),
+            ({"completed": 3}, STORED),
+            ({"completed": 0, "failed": 0}, FAILED),
+            ({"completed": 0}, FAILED),
+            ({"completed": 3, "failed": 1}, FAILED),
+            ({"failed": 1}, FAILED),
+            ({"failed": 0}, UNCONFIRMED),
+            ({}, UNCONFIRMED),
+        ],
+    )
+    def test_success_status_needs_a_completed_count(self, counts, expected):
+        assert self._move(_counts(0x0000, **counts)) == expected
+
+    @pytest.mark.parametrize(
+        ("counts", "expected"),
+        [
+            ({"completed": 0, "failed": 0, "warning": 3}, WARNED),
+            ({"completed": 2, "failed": 0, "warning": 1}, WARNED),
+            ({"completed": 2, "failed": 0}, WARNED),
+            ({"completed": 0, "failed": 0, "warning": 0}, FAILED),
+            ({"failed": 0}, UNCONFIRMED),
+            ({"completed": 2, "failed": 1, "warning": 2}, FAILED),
+            ({"completed": 2, "warning": 2}, FAILED),
+            ({}, FAILED),
+        ],
+    )
+    def test_warning_status_needs_no_failures_and_something_stored(self, counts, expected):
+        assert self._move(_counts(0xB000, **counts)) == expected
+
+    @pytest.mark.parametrize(
+        ("pending", "final", "expected"),
+        [
+            ({"completed": 2, "failed": 0}, {}, STORED),
+            ({"completed": 2, "failed": 1}, {}, FAILED),
+            ({"completed": 0, "failed": 0}, {}, FAILED),
+            # The final response has the last word where it gives a count.
+            ({"completed": 2, "failed": 0}, {"completed": 0, "failed": 0}, FAILED),
+            ({"completed": 1, "failed": 0}, {"completed": 2, "failed": 0}, STORED),
+        ],
+    )
+    def test_pending_counts_stand_in_for_missing_final_counts(self, pending, final, expected):
+        assert self._move(_counts(0xFF00, **pending), _counts(0x0000, **final)) == expected
+
+    def test_counts_without_a_final_status_are_a_failure(self):
+        # pynetdicom gives an empty status when the association ends early.
+        assert self._move(_counts(0xFF00, completed=2, failed=0), Dataset()) == self.FAILED
 
     def test_per_study_exception_isolated(self):
         assoc = MagicMock()
         assoc.is_established = True
         assoc.send_c_move.side_effect = [
-            iter([(_status(0x0000), None)]),
+            iter([(_counts(0x0000, completed=1, failed=0), None)]),
             RuntimeError("boom"),
         ]
         ae = _make_ae_with_assoc(assoc)

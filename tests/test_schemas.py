@@ -108,7 +108,21 @@ class TestQueryRequest:
         assert req.pacs_ae_title == "PACS"
 
     @pytest.mark.parametrize(
-        "pid", ["ab*cd", "with?", "back\\slash", "", "X" * 65, "tab\there", "nul\x00byte"]
+        "pid",
+        [
+            "ab*cd",
+            "with?",
+            "back\\slash",
+            "",
+            "X" * 65,
+            "tab\there",
+            "nul\x00byte",
+            "AB\u2013123",  # en dash
+            "\uff11\uff12\uff13",  # full-width digits
+            "M\u00dcLLER",
+            "A\u0085B",
+            "\u200b",
+        ],
     )
     def test_invalid_patient_id(self, pid):
         with pytest.raises(ValidationError):
@@ -117,6 +131,11 @@ class TestQueryRequest:
     def test_patient_id_64_chars_ok(self):
         req = QueryRequest(**_base(patient_id="X" * 64))
         assert req.patient_id == "X" * 64
+
+    def test_patient_id_may_hold_any_other_printable_ascii(self):
+        allowed = "".join(chr(c) for c in range(0x21, 0x7F) if chr(c) not in "*?\\")
+        for pid in (allowed[:64], allowed[64:], "12 34"):
+            assert QueryRequest(**_base(patient_id=pid)).patient_id == pid
 
     def test_invalid_modality_code(self):
         with pytest.raises(ValidationError, match="Invalid modality"):

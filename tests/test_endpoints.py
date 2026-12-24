@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -21,7 +22,7 @@ def _mock_query_outcome(studies, uids):
     return QueryOutcome(studies=details)
 
 
-def _mock_move_outcome(success, total, uids, warning=0):
+def _mock_move_outcome(success, total, uids, warning=0, unconfirmed=0):
     from api.schemas import StudyDetails
     from services.qr_service import MoveOutcome
 
@@ -30,6 +31,7 @@ def _mock_move_outcome(success, total, uids, warning=0):
         total_count=total,
         studies=[StudyDetails(StudyInstanceUID=u) for u in uids],
         warning_count=warning,
+        unconfirmed_count=unconfirmed,
     )
 
 
@@ -135,21 +137,26 @@ class TestQueryRetrieveEndpoint:
         assert body["total_count"] == 2
 
     @pytest.mark.parametrize(
-        ("success", "warning", "total", "message"),
+        ("success", "warning", "unconfirmed", "total", "message"),
         [
-            (0, 1, 1, "Operation completed with warnings"),
-            (1, 1, 2, "Operation completed with warnings"),
-            (0, 1, 2, "Operation completed with errors"),
+            (0, 1, 0, 1, "Operation completed with warnings"),
+            (1, 1, 0, 2, "Operation completed with warnings"),
+            (0, 1, 0, 2, "Operation completed with errors"),
+            (0, 0, 1, 1, "Operation completed, but not every study is confirmed as stored"),
+            (1, 1, 1, 3, "Operation completed, but not every study is confirmed as stored"),
+            (0, 0, 1, 2, "Operation completed with errors"),
         ],
     )
-    def test_study_stored_with_warnings_returns_207(
-        self, client, qr_payload, success, warning, total, message
+    def test_study_stored_with_warnings_or_unconfirmed_returns_207(
+        self, client, qr_payload, success, warning, unconfirmed, total, message
     ):
         uids = [f"u{n}" for n in range(total)]
         with patch.object(
             qr_service,
             "query_and_retrieve",
-            return_value=_mock_move_outcome(success, total, uids, warning=warning),
+            return_value=_mock_move_outcome(
+                success, total, uids, warning=warning, unconfirmed=unconfirmed
+            ),
         ):
             r = client.post("/qr", json=qr_payload)
         assert r.status_code == 207
@@ -163,6 +170,7 @@ class TestQueryRetrieveEndpoint:
     def test_study_outside_the_modality_filter_is_never_sent(self, client, qr_payload):
         def match(uid, modality):
             ds = Dataset()
+            ds.PatientID = qr_payload["patient_id"]
             ds.StudyInstanceUID = uid
             ds.StudyDate = date.today().strftime("%Y%m%d")
             ds.ModalitiesInStudy = modality
@@ -176,7 +184,8 @@ class TestQueryRetrieveEndpoint:
                 (SimpleNamespace(Status=0x0000), None),
             ]
         )
-        assoc.send_c_move.side_effect = lambda *_: iter([(SimpleNamespace(Status=0x0000), None)])
+        stored = SimpleNamespace(Status=0x0000, NumberOfCompletedSuboperations=1)
+        assoc.send_c_move.side_effect = lambda *_: iter([(stored, None)])
         qr_payload["modalities"] = ["CT"]
         with patch.object(dicom_client, "AE") as ae:
             ae.return_value.associate.return_value = assoc
@@ -245,6 +254,30 @@ class TestPayloadValidation:
     def test_not_json(self, client):
         r = client.post("/q", content="not json", headers={"Content-Type": "application/json"})
         assert r.status_code in (400, 422)
+
+    @pytest.mark.parametrize("number", ["Infinity", "-Infinity", "NaN", "1e400"])
+    @pytest.mark.parametrize(
+        "body", ['{"pacs_port": %s}', '{"extra": {"nested": [%s]}}', "[%s]"], ids=str
+    )
+    def test_non_finite_number_returns_400(self, client, body, number):
+        r = client.post("/q", content=body % number, headers={"Content-Type": "application/json"})
+        assert r.status_code == 400
+        assert r.json()["message"] == "Invalid request payload"
+        assert r.json()["correlation_id"] == r.headers["X-Correlation-ID"]
+
+    def test_non_finite_number_is_named_in_the_errors(self, client, q_payload):
+        q_payload["pacs_port"] = float("inf")
+        r = client.post(
+            "/q", content=json.dumps(q_payload), headers={"Content-Type": "application/json"}
+        )
+        errors = r.json()["errors"]
+        assert [(e["loc"], e["input"]) for e in errors] == [(["body", "pacs_port"], "Infinity")]
+
+    def test_unpaired_surrogate_returns_400(self, client):
+        # JSON can carry this text, but UTF-8 cannot.
+        body = r'{"patient_id": "\ud800", "\ud800": 1}'
+        r = client.post("/q", content=body, headers={"Content-Type": "application/json"})
+        assert r.status_code == 400
 
 
 def test_not_found_returns_json(client):

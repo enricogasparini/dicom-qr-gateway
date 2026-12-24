@@ -16,9 +16,11 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 # (no backslash, no control chars). See DICOM PS3.5.
 _AE_TITLE_RE = re.compile(r"^[A-Za-z0-9 _\-\.]{1,16}$")
 
-# DICOM long string (patient_id) up to 64 chars. Rejects DICOM wildcards
-# (* ? \) and control/NUL chars (forbidden by the DICOM LO VR).
-_PATIENT_ID_RE = re.compile(r"^[^\*\?\\\x00-\x1f\x7f]{1,64}$")
+# DICOM long string (patient_id) up to 64 chars: printable ASCII without the
+# wildcards (* ?) or the value separator (\). The query declares no other
+# character set, so any other character could reach the PACS as a different one.
+_PATIENT_ID_RE = re.compile(r"[ -~]{1,64}")
+_PATIENT_ID_FORBIDDEN = frozenset("*?\\")
 
 # Modality codes: short strings, DICOM defined terms (CT, MR, CR, DX, ...)
 _MODALITY_RE = re.compile(r"^[A-Z0-9]{1,16}$")
@@ -93,11 +95,8 @@ class QueryRequest(BaseModel):
     @field_validator("patient_id")
     @classmethod
     def _validate_patient_id(cls, v: str) -> str:
-        if not _PATIENT_ID_RE.match(v):
-            raise ValueError(
-                "patient_id must be 1-64 chars, contain no wildcards (* ? \\) "
-                "and no control characters"
-            )
+        if not _PATIENT_ID_RE.fullmatch(v) or not _PATIENT_ID_FORBIDDEN.isdisjoint(v):
+            raise ValueError("patient_id must be 1-64 printable ASCII characters without * ? \\")
         return v
 
     @field_validator("modalities")

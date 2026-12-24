@@ -72,7 +72,7 @@ def query_and_retrieve(
     outcome = qr_service.query_and_retrieve(payload)
     if outcome.total_count == 0:
         return _no_studies_response(payload.patient_id)
-    if outcome.stored_count == 0:
+    if outcome.stored_count + outcome.unconfirmed_count == 0:
         raise DicomOperationError(
             "C-MOVE",
             f"PACS did not confirm that any study was stored in full (0 of {outcome.total_count})",
@@ -82,6 +82,8 @@ def query_and_retrieve(
         message = "Operation completed successfully"
     elif outcome.stored_count == outcome.total_count:
         message = "Operation completed with warnings"
+    elif outcome.stored_count + outcome.unconfirmed_count == outcome.total_count:
+        message = "Operation completed, but not every study is confirmed as stored"
     else:
         message = "Operation completed with errors"
 

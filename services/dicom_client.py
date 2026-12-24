@@ -14,11 +14,14 @@ never touch the process-wide socket default.
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any
 
+from pydicom import config as pydicom_config
 from pydicom.dataset import Dataset
 from pynetdicom import AE
 from pynetdicom.sop_class import (  # type: ignore[attr-defined]
@@ -30,11 +33,14 @@ import config
 
 logger = logging.getLogger(__name__)
 
+# By default pydicom replaces a character that it cannot encode with "?", which is
+# a DICOM wildcard. Refuse to send the text instead. This covers every field.
+pydicom_config.settings.writing_validation_mode = pydicom_config.RAISE
+
 _STATUS_SUCCESS = 0x0000
 # Both mean "here is a match". With 0xFF01 the PACS also warns that it did not
 # support one or more optional keys (DICOM PS3.4, C-FIND response status values).
-_STATUS_PENDING_UNSUPPORTED_KEY = 0xFF01
-_STATUSES_PENDING = frozenset({0xFF00, _STATUS_PENDING_UNSUPPORTED_KEY})
+_STATUSES_PENDING = frozenset({0xFF00, 0xFF01})
 # C-MOVE only: some sub-operations gave a warning, or some but not all failed.
 _STATUS_MOVE_WARNING = 0xB000
 
@@ -70,13 +76,23 @@ class DicomOperationError(Exception):
 class MoveResult:
     """Aggregate result of a C-MOVE operation.
 
-    ``success_count`` counts studies that ended in Success. ``warning_count``
-    counts those stored in full, but with warnings.
+    ``success_count`` counts studies that ended in Success, with at least one
+    image sent and none failed. ``warning_count`` counts those stored in full,
+    but with warnings. ``unconfirmed_count`` counts those for which the PACS
+    reported no failure, but not how many images it sent.
     """
 
     success_count: int
     total_count: int
     warning_count: int = 0
+    unconfirmed_count: int = 0
+
+
+class _MoveOutcome(Enum):
+    STORED = "stored"
+    WARNED = "stored with warnings"
+    UNCONFIRMED = "unconfirmed, because the PACS did not say how many images it sent"
+    FAILED = "unsuccessful"
 
 
 def _study_query(patient_id: str) -> Dataset:
@@ -90,7 +106,7 @@ def _build_find_query(patient_id: str, modalities: list[str] | None) -> Dataset:
     """Build a single STUDY-level C-FIND query dataset.
 
     ``modalities`` is passed as a multi-valued ``ModalitiesInStudy``
-    matching key; the PACS does the filtering server-side. ``None``
+    matching key, and the caller checks what comes back. ``None``
     means "all modalities" (empty matching key).
     """
     q = _study_query(patient_id)
@@ -101,8 +117,30 @@ def _build_find_query(patient_id: str, modalities: list[str] | None) -> Dataset:
     return q
 
 
+def _check_match(dataset: Dataset | None, patient_id: str) -> Dataset:
+    """Return a match, once it proves to be a study for the requested patient.
+
+    The patient ID must be the same in every character, including case and
+    leading zeros. Only spaces at either end do not count, as in DICOM.
+    Raises :class:`DicomOperationError` for any other match. The reason never
+    holds the returned ID, because it can belong to another patient.
+    """
+    if dataset is None:
+        raise DicomOperationError("C-FIND", "PACS returned a study that the gateway cannot read")
+    returned_id = str(getattr(dataset, "PatientID", None) or "").strip(" ")
+    if not returned_id:
+        raise DicomOperationError("C-FIND", "PACS returned a study without a patient ID")
+    if returned_id != patient_id.strip(" "):
+        raise DicomOperationError("C-FIND", "PACS returned a study for a different patient ID")
+    if not str(getattr(dataset, "StudyInstanceUID", None) or "").strip():
+        raise DicomOperationError("C-FIND", "PACS returned a study without a Study Instance UID")
+    return dataset
+
+
 def _has_requested_modality(dataset: Dataset, modalities: list[str]) -> bool:
-    """Apply the caller's modality filter to a match the PACS may not have filtered.
+    """Check a match against the caller's modality filter.
+
+    A PACS can ignore the filter, because DICOM makes that key optional.
 
     Raises :class:`DicomOperationError` if the match names no modality,
     because the filter then cannot be honoured.
@@ -112,11 +150,28 @@ def _has_requested_modality(dataset: Dataset, modalities: list[str]) -> bool:
     # Requested codes are already trimmed and upper-case.
     returned = {str(v).strip().upper() for v in values} - {""}
     if not returned:
-        logger.warning("C-FIND: match has no ModalitiesInStudy, so modalities cannot be filtered")
         raise DicomOperationError(
-            "C-FIND", "PACS cannot filter by modality and returned a study without one"
+            "C-FIND", "PACS returned a study without a modality, so the filter cannot be checked"
         )
     return not returned.isdisjoint(modalities)
+
+
+def _move_outcome(code: int, counts: dict[str, int]) -> _MoveOutcome:
+    """Judge one C-MOVE from its final status and its sub-operation counts."""
+    completed = counts.get("Completed")
+    failed = counts.get("Failed")
+    warned = counts.get("Warning")
+    if code == _STATUS_SUCCESS and not failed:
+        if completed is None:
+            return _MoveOutcome.UNCONFIRMED
+        return _MoveOutcome.STORED if completed > 0 else _MoveOutcome.FAILED
+    # A warning can mean that some images failed, so here the PACS must say that none did.
+    if code == _STATUS_MOVE_WARNING and failed == 0:
+        if completed or warned:
+            return _MoveOutcome.WARNED
+        if completed is None and warned is None:
+            return _MoveOutcome.UNCONFIRMED
+    return _MoveOutcome.FAILED
 
 
 def _configure_ae(ae: AE) -> None:
@@ -173,7 +228,8 @@ def c_find_studies(
     """Run a STUDY-level C-FIND against a PACS.
 
     Returns a list of ``Dataset`` objects (one per matching study). May
-    raise :class:`DicomOperationError` on protocol or network failure.
+    raise :class:`DicomOperationError` on protocol or network failure, or if
+    any match is not shown to be a study for ``patient_id``.
     """
     ae = AE(ae_title=scu_ae_title)
     ae.add_requested_context(StudyRootQueryRetrieveInformationModelFind)
@@ -190,7 +246,11 @@ def c_find_studies(
 
     results: list[Dataset] = []
     with _association(ae, "C-FIND", pacs_ip, pacs_port, pacs_ae_title) as assoc:
-        for status, dataset in assoc.send_c_find(query, StudyRootQueryRetrieveInformationModelFind):
+        try:
+            responses = assoc.send_c_find(query, StudyRootQueryRetrieveInformationModelFind)
+        except ValueError as exc:
+            raise DicomOperationError("C-FIND", "the query cannot be sent as DICOM text") from exc
+        for status, dataset in responses:
             if status is None:
                 logger.warning("C-FIND: no status returned (timeout or abort)")
                 raise DicomOperationError("C-FIND", "no status returned from PACS")
@@ -198,17 +258,11 @@ def c_find_studies(
             if code == _STATUS_SUCCESS:
                 continue
             if code in _STATUSES_PENDING:
-                if dataset is None:
-                    continue
-                # Modalities is the only optional key that a caller can filter on.
-                if (
-                    code == _STATUS_PENDING_UNSUPPORTED_KEY
-                    and modalities
-                    and not _has_requested_modality(dataset, modalities)
-                ):
+                match = _check_match(dataset, patient_id)
+                if modalities and not _has_requested_modality(match, modalities):
                     logger.info("C-FIND: dropped a match outside the requested modalities")
                     continue
-                results.append(dataset)
+                results.append(match)
                 continue
             logger.warning("C-FIND unexpected status: 0x%04x", code)
             raise DicomOperationError("C-FIND", f"PACS returned status 0x{code:04x}")
@@ -229,8 +283,8 @@ def c_move_studies(
     """Run STUDY-level C-MOVE for each UID to the given destination AE.
 
     Returns a :class:`MoveResult` with aggregate counts. Per-study
-    errors are logged and counted as failures (in neither
-    ``success_count`` nor ``warning_count``) but do not raise. Association-level failures raise
+    errors are logged and counted as failures (in ``total_count`` only)
+    but do not raise. Association-level failures raise
     :class:`DicomOperationError`.
     """
     if not study_instance_uids:
@@ -249,37 +303,34 @@ def c_move_studies(
         len(study_instance_uids),
     )
 
-    success = 0
-    warning = 0
+    outcomes: Counter[_MoveOutcome] = Counter()
     with _association(ae, "C-MOVE", pacs_ip, pacs_port, pacs_ae_title) as assoc:
         for uid in study_instance_uids:
             query = _study_query(patient_id)
             query.StudyInstanceUID = uid
-            study_ok = False
-            study_warned = False
+            code = -1
+            counts: dict[str, int] = {}
             try:
                 for status, _ in assoc.send_c_move(
                     query, move_destination_ae, StudyRootQueryRetrieveInformationModelMove
                 ):
-                    if status is None:
-                        continue
                     code = int(getattr(status, "Status", -1))
-                    if code == _STATUS_SUCCESS:
-                        study_ok = True
-                    elif code == _STATUS_MOVE_WARNING:
-                        # Stored in full only if the PACS says that nothing failed.
-                        study_warned = getattr(status, "NumberOfFailedSuboperations", None) == 0
+                    # The last count that the PACS gave stands in for one missing at the end.
+                    for name in ("Completed", "Failed", "Warning"):
+                        count = getattr(status, f"NumberOf{name}Suboperations", None)
+                        if count is not None:
+                            counts[name] = int(count)
             except Exception as exc:  # per-study isolation: don't abort the batch
                 logger.warning("C-MOVE failed for UID %s: %s", uid, exc)
                 continue
-            if study_ok:
-                success += 1
-            elif study_warned:
-                warning += 1
-                logger.warning("C-MOVE stored with warnings for UID %s", uid)
-            else:
-                logger.warning("C-MOVE unsuccessful for UID %s", uid)
+            outcome = _move_outcome(code, counts)
+            outcomes[outcome] += 1
+            if outcome is not _MoveOutcome.STORED:
+                logger.warning("C-MOVE %s for UID %s", outcome.value, uid)
 
     return MoveResult(
-        success_count=success, total_count=len(study_instance_uids), warning_count=warning
+        success_count=outcomes[_MoveOutcome.STORED],
+        total_count=len(study_instance_uids),
+        warning_count=outcomes[_MoveOutcome.WARNED],
+        unconfirmed_count=outcomes[_MoveOutcome.UNCONFIRMED],
     )
