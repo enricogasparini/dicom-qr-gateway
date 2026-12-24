@@ -24,6 +24,7 @@ When you deploy to production:
 - Place the gateway **behind a reverse proxy** (nginx, traefik or an API gateway) that enforces TLS, authentication, rate limiting and request-size limits to suit your environment.
 - Protect the network path to the PACS. The gateway does not support DICOM TLS, so patient data passes between it and the PACS [without encryption](docs/reference.md#limits), and the proxy does not cover that traffic.
 - Restrict outbound access so that the gateway can only reach approved PACS hosts.
+- Do not point the gateway at an archive that holds patient IDs from more than one issuer, unless that PACS returns the Issuer of Patient ID on every study. Without it, the gateway [cannot tell apart](docs/reference.md#issuer-check) two people who share an ID.
 - Treat the logs as **sensitive**. They contain patient IDs and PACS endpoints, so store and send them with the same care.
 - Leave `DICOM_DEBUG` off, because the detailed pynetdicom logs it turns on hold more patient data.
 - Never expose the `/docs`, `/redoc` or `/openapi.json` endpoints on a public network without authentication.
@@ -83,7 +84,7 @@ A `/qr` request stays open until its last C-MOVE ends, so set `proxy_read_timeou
 ## What the gateway already does
 
 - It validates every inbound request field with Pydantic. The rules cover the PACS address, port range, AE title characters, patient ID and modality codes.
-- It sends a patient ID to the PACS only in characters that arrive unchanged, so an ID cannot turn into a wildcard search. It then checks that [every study returned](docs/reference.md#patient-id-check) has that ID, and stops the request if one does not.
-- It never returns Python exception text or stack traces to HTTP clients. Unhandled errors return a generic message, with a `correlation_id` for operators to look up. A 400 response does return the validation message and the value sent.
+- It accepts a patient ID only in printable ASCII, and checks that [every study returned](docs/reference.md#patient-id-check) has exactly that ID and the same [issuer](docs/reference.md#issuer-check). It stops the request if one does not.
+- It never returns Python exception text or stack traces to HTTP clients. Unhandled errors return a generic message, with a `correlation_id` for operators to look up. The log entry leaves out the text of the error, because it can hold patient data. A 400 response does return the validation message and the value sent.
 - It uses the native pynetdicom timeouts for each association, and does not change the process-wide socket default.
 - It runs as a non-root user inside the provided Docker image.

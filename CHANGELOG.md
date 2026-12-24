@@ -14,13 +14,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- The gateway checks the patient ID of every study that the PACS returns. If one has a
+- **Breaking:** the gateway checks the patient ID of every study that the PACS returns. If one has a
   different ID or none, the request returns 502 and `/qr` retrieves nothing. The
-  comparison is exact, including case and leading zeros. Version 1.0.0 did not
-  check, so it could return and retrieve studies for another patient.
-- **Breaking:** `patient_id` accepts printable ASCII only. Version 1.0.0 sent a character
-  that it could not encode, such as an en dash or a full-width digit, as `?`. DICOM reads that as
-  a wildcard, so the query could match other patients. The request now returns 400.
+  comparison is exact, including case and leading zeros. A site whose PACS returns
+  the ID in another form must send it in that form.
+- **Breaking:** `patient_id` accepts printable ASCII only, and any other character returns 400.
+  In 1.0.0 a request with such a character could return and retrieve the studies of other
+  patients. Upgrade, then review past requests whose patient ID held one. The gateway logs
+  the ID of each request.
+- **Breaking:** the gateway asks for the Issuer of Patient ID, and returns 502 if the studies
+  do not all have the same one. Different issuers can give the same ID to different people.
+  If the PACS returns no issuer, the gateway cannot tell them apart.
+- The log entry for an unexpected error no longer holds the text of the error, which could
+  repeat the request.
+
+### Added
+
+- The `/qr` response has `warning_count` and `unconfirmed_count`.
 
 ### Changed
 
@@ -47,7 +57,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   studies from the same day.
 - A match without a Study Instance UID returns 502. In 1.0.0 the gateway dropped it, and
   could answer 404 as if the patient had no studies.
-- A number such as `Infinity` or `NaN` in the request returns 400. In 1.0.0 it caused a 500.
+- `/qr` retrieves a study once if the PACS returns it twice.
+- A number such as `Infinity` or `NaN` in the request returns 400, and so does a body that is not
+  sent as JSON. In 1.0.0 both caused a 500.
 
 ## [1.0.0] - 2026-04-05
 

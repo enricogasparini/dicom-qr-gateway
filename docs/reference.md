@@ -72,6 +72,19 @@ Every study that the PACS returns must carry the same patient ID. The gateway co
 
 If one study has a different patient ID, or none, the whole request returns 502 and `/qr` retrieves nothing. The gateway makes this check before it applies any filter. The message and the gateway's own log lines never contain the other ID, but the pynetdicom logs that `DICOM_DEBUG` turns on do.
 
+### Issuer check
+
+A patient ID is unique only within the organisation that issued it, so two people can share one in an archive that serves several sites. The gateway asks the PACS for the Issuer of Patient ID, and returns 502 if the studies do not all have the same one. `/qr` then retrieves nothing.
+
+| Issuers that the PACS returns | Result |
+|---|---|
+| The same issuer on every study | Accepted |
+| Two or more issuers | 502 |
+| An issuer on some studies and none on others | 502, because the others could belong to someone else |
+| No issuer on any study | Accepted. The gateway cannot tell whether two people share the ID |
+
+The gateway ignores spaces at either end of an issuer, and compares the rest exactly. It cannot tell you which issuer it found, or let you ask for one.
+
 ## Query and retrieve: `POST /qr`
 
 The request takes the same fields as `/q`, plus one more:
@@ -88,6 +101,8 @@ The response has the same shape for 200 and 207:
   "status": "ok",
   "message": "Operation completed successfully",
   "success_count": 2,
+  "warning_count": 0,
+  "unconfirmed_count": 0,
   "total_count": 2,
   "patient_id": "1112223333",
   "study_details": [ /* ... */ ]
@@ -102,20 +117,31 @@ For 207, `status` is `partial` and `message` gives the outcome:
 | `Operation completed, but not every study is confirmed as stored` | No study failed, but for at least one the PACS did not say how many images it sent. Check the destination |
 | `Operation completed with errors` | At least one study failed, but the destination stored at least one in full, or may have |
 
-`success_count` leaves out unconfirmed studies and those stored with warnings, so it can be 0 in a 207. The response does not name these studies or the failed ones, but the gateway logs the UID of each.
+Use the counts rather than the message text in a client:
+
+| Field | Counts the studies that |
+|---|---|
+| `success_count` | the destination stored in full, with no warning. It can be 0 in a 207 |
+| `warning_count` | the destination stored in full, but with warnings |
+| `unconfirmed_count` | did not fail, but the PACS did not say how many images it sent |
+| `total_count` | the gateway asked for. The studies in none of the other counts failed |
+
+The response does not name the studies that failed, had warnings or lack confirmation, but the gateway logs the UID of each.
 
 When every study fails, `/qr` returns 502 with the error body below, which has no counts or `study_details`. Some images may still have reached the destination.
 
 ### How the gateway judges a retrieve
 
-A PACS can report success when it sent no images, so the gateway also reads the counts that come with the final status. If the PACS leaves a count out, the gateway uses the last one from its progress responses.
+A PACS can report success when it sent no images, so the gateway also reads the counts that come with the final status. The progress responses come while the retrieve is still running, so the gateway takes only two facts from them: that an image failed, or that at least one arrived.
 
 | Final status | Counts | Result |
 |---|---|---|
-| `0x0000` | At least one image completed, and none failed or no failed count | Stored |
-| `0x0000` | No completed count, and none failed or no failed count | Unconfirmed |
-| `0xB000` | None failed, and at least one image completed or gave a warning | Stored with warnings |
-| `0xB000` | None failed, with no completed or warning count | Unconfirmed |
+| `0x0000` | At least one image completed | Stored |
+| `0x0000` | No completed count, but a progress response had one above 0 | Stored |
+| `0x0000` | No completed count, and no progress response had one above 0 | Unconfirmed |
+| `0xB000` | A failed count of 0, and at least one image completed or gave a warning | Stored with warnings |
+| `0xB000` | A failed count of 0, with no completed or warning count | Unconfirmed |
+| Any | An image failed, in the final or any progress response | Failed |
 | Any other case | Any | Failed |
 
 ## Status codes
@@ -124,12 +150,12 @@ A PACS can report success when it sent no images, so the gateway also reads the 
 |---|---|
 | 200 | Success |
 | 207 | The destination stored at least one study in full, or may have, but the response is not a clean success |
-| 400 | Invalid request. The `errors` list names each field, the problem and the value sent. A number such as `Infinity` comes back as a string |
+| 400 | Invalid request. The `errors` list names each field, the problem and the value sent. A number such as `Infinity` comes back as a string, and a body not sent as `application/json` as the name of its type |
 | 404 | No studies matched the query |
 | 500 | Unexpected server error |
-| 502 | The DICOM operation failed. Examples are a rejected association, a network error, a study for a different patient, and a retrieve in which every study failed |
+| 502 | The DICOM operation failed. Examples are a rejected association, a network error, a study for a different patient ID or issuer, and a retrieve in which every study failed |
 
-Every response has an `X-Correlation-ID` header. The bodies of 400, 500 and 502 responses also carry a `correlation_id`, but the body of a 404 does not. For 500 and 502, use the ID to find the error in the server logs. The gateway does not log the reason for a 400, so read its `errors` list instead.
+Every response has an `X-Correlation-ID` header. The bodies of 400, 500 and 502 responses also carry a `correlation_id`, but the body of a 404 does not. For 500 and 502, use the ID to find the error in the server logs. For a 500, the log gives the type of error and its place in the code, but not its text, which could hold patient data. The gateway does not log the reason for a 400, so read its `errors` list instead.
 
 An error body has this form:
 
@@ -165,6 +191,9 @@ The port is not a setting. `make run` and the Docker image both pass `--port 600
 |---|---|
 | Queries use the Study Root model at study level, by patient ID only | No search by accession number, date or name |
 | A PACS can ignore an optional key, such as the one for `modalities` | The gateway applies `modalities` to every study itself, and returns 502 if one names no modality. Other fields may be empty |
+| The gateway sends several `modalities` as one list, and DICOM does not define how a PACS must match a list in that field | A PACS that reads the list as one value may return no studies, and the gateway then answers 404. Send one modality for each request to such a PACS |
+| Some PACS return no Issuer of Patient ID | The gateway cannot tell apart [two people who share an ID](#issuer-check). Do not use it with such an archive if that archive holds IDs from more than one issuer |
+| The request cannot name an issuer | If only one issuer has studies, the gateway returns them, even if you meant a patient of another issuer |
 | pynetdicom 2.x opens IPv4 sockets only | A request with an IPv6 address passes validation, then returns 502 |
 | `/qr` keeps the HTTP request open until the last C-MOVE ends | A client or proxy with a short timeout may give up first |
 | A C-MOVE that gets no response within `DIMSE_TIMEOUT` ends the association | That study and all those after it count as failed |
@@ -184,6 +213,7 @@ The port is not a setting. `make run` and the Docker image both pass `--port 600
 | CT, MR | Computed tomography and magnetic resonance, two kinds of scan |
 | DICOM | Digital Imaging and Communications in Medicine, the standard for medical images and the network messages that move them |
 | DIMSE | DICOM Message Service Element, the message protocol behind C-FIND and C-MOVE |
+| Issuer of Patient ID | The DICOM field that names the organisation that issued a patient ID |
 | Modality | A type of imaging, such as CT or MR. Orthanc also uses the word for a remote DICOM system |
 | PACS | Picture Archiving and Communication System, which stores medical images |
 | QR | Query/Retrieve, the DICOM service that C-FIND and C-MOVE belong to |

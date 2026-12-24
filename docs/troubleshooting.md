@@ -7,7 +7,7 @@ audience: Operators and developers with a failed query or retrieve who need to f
 
 For a 500 or 502, take the `X-Correlation-ID` header from the failed response and find it in the logs, where it appears as `cid=`. The lines just before it show the PACS address and the DICOM error. Those lines carry no ID, so on a busy gateway check that the address and patient ID match your request.
 
-For a 400, read the `errors` list in the response, because the gateway does not log it.
+For a 400, read the `errors` list in the response, because the gateway does not log it. If the `input` is `bytes`, send the header `Content-Type: application/json`.
 
 Set `DICOM_DEBUG=true` and restart the gateway to log each DICOM message. The logs hold patient IDs at every level, and more patient data at this one, so turn it off afterwards.
 
@@ -21,7 +21,8 @@ The `message` in the body points to the cause:
 | `network error connecting to PACS` | The connection raised a network error. This is rare, because most connection failures give the message above | Check the address, port and firewall |
 | `PACS returned status 0x-001` | The query timed out, or the PACS ended the association | Look for `DIMSE timeout reached` in the logs. If it is there, raise `DIMSE_TIMEOUT`. If not, check the PACS logs |
 | `PACS did not confirm that any study was stored in full` | Every C-MOVE failed, sent no images, stored only some of them, or got no final answer | Follow [the steps for a 207](#the-retrieve-returns-207), from step 3. Check the destination before you retry, because some images may have arrived |
-| `PACS returned a study for a different patient ID` | The PACS returned another patient's study, or wrote the ID in another way. The gateway stops, and retrieves nothing | Find the ID in the PACS and send it [exactly as stored](reference.md#patient-id-check), with the same case and leading zeros. If it already matches, report the fault to whoever runs the PACS |
+| `PACS returned a study for a different patient ID, or the same ID written another way` | The PACS returned another patient's study, or wrote the ID in another way. The gateway stops, and retrieves nothing | Find the ID in the PACS and send it [exactly as stored](reference.md#patient-id-check), with the same case and leading zeros. If it already matches, report the fault to whoever runs the PACS |
+| `PACS returned studies that do not share one issuer of the patient ID` | The PACS holds the ID for more than one issuer, or gives an issuer for only some studies. [They may belong to different people](reference.md#issuer-check) | Find the patient's studies in the PACS itself. Ask whoever runs the PACS to correct studies that lack an issuer |
 | `PACS returned a study without a patient ID` | The gateway cannot tell whose study it is | Report the fault to whoever runs the PACS |
 | `PACS returned a study without a Study Instance UID` | The gateway cannot identify the study, so the list would be incomplete | Report the fault to whoever runs the PACS |
 | `PACS returned a study that the gateway cannot read` | The PACS sent a match that is empty or damaged | Report the fault to whoever runs the PACS |
@@ -40,7 +41,7 @@ The `message` in the body points to the cause:
 ## The query returns 404
 
 1. Check the patient ID against the PACS, including case and leading zeros.
-2. Remove `modalities` and `max_years_old`. The age filter drops studies with no valid date.
+2. Remove `modalities` and `max_years_old`. Some PACS [cannot match several modalities](reference.md#limits) in one request. The age filter drops studies with no valid date.
 
 ## The browser does not open the documentation
 
