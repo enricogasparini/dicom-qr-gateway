@@ -409,6 +409,27 @@ class TestCMoveStudies:
         # pynetdicom gives an empty status when the association ends early.
         assert self._move(_counts(0xFF00, completed=2, failed=0), Dataset()) == self.FAILED
 
+    def test_a_malformed_count_fails_only_its_own_study(self):
+        stored = _counts(0x0000, completed=1, failed=0)
+        assoc = MagicMock()
+        assoc.is_established = True
+        assoc.send_c_move.side_effect = [
+            iter([(stored, None)]),
+            iter([(_counts(0x0000, completed=[1, 0], failed=0), None)]),
+            iter([(stored, None)]),
+        ]
+        with patch.object(dicom_client, "AE", return_value=_make_ae_with_assoc(assoc)):
+            result = dicom_client.c_move_studies(
+                pacs_ip="10.0.0.1",
+                pacs_port=104,
+                pacs_ae_title="P",
+                scu_ae_title="F",
+                move_destination_ae="M",
+                patient_id="P1",
+                study_instance_uids=["u1", "u2", "u3"],
+            )
+        assert result == MoveResult(success_count=2, total_count=3)
+
     def test_per_study_exception_isolated(self):
         assoc = MagicMock()
         assoc.is_established = True

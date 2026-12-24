@@ -345,10 +345,10 @@ def c_move_studies(
                         query, move_destination_ae, StudyRootQueryRetrieveInformationModelMove
                     )
                 ]
+                outcome = _move_outcome(responses)
             except Exception as exc:  # per-study isolation: don't abort the batch
                 logger.warning("C-MOVE failed for UID %s: %s", uid, exc)
                 continue
-            outcome = _move_outcome(responses)
             outcomes[outcome] += 1
             if outcome is not _MoveOutcome.STORED:
                 logger.warning("C-MOVE %s for UID %s", outcome.value, uid)
