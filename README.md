@@ -109,6 +109,7 @@ The PACS sends the images straight to the C-MOVE destination. The gateway never 
 │   └── endpoints.py            # FastAPI routers
 ├── services/
 │   ├── dicom_client.py         # pynetdicom wrapper (C-FIND, C-MOVE)
+│   ├── limited_socket.py       # Time limit on a PACS that stops part way
 │   ├── qr_service.py           # Orchestration + filtering
 │   └── study_mapper.py         # Dataset → DTO mapping
 ├── tests/                      # pytest suite

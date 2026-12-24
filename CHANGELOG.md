@@ -70,6 +70,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and could not start.
 - A number such as `Infinity` or `NaN` in the request returns 400, and so does a body that is not
   sent as JSON. In 1.0.0 both caused a 500.
+- A PACS that stops part way through a message, sent or received, for `NETWORK_TIMEOUT` ends the
+  request with a 502, or fails that study. In 1.0.0 the request and its worker waited without end.
 
 ## [1.0.0] - 2026-04-05
 

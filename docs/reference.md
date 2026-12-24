@@ -182,7 +182,7 @@ Environment variables hold all the settings, and the gateway reads them at start
 | `LOG_TO_CONSOLE` | `true` | Writes logs to the console, on standard error. With `false`, Python still prints warnings and errors there |
 | `ACSE_TIMEOUT` | `10` | Association negotiation timeout, in seconds |
 | `DIMSE_TIMEOUT` | `10` | Longest wait for each DIMSE message, in seconds |
-| `NETWORK_TIMEOUT` | `10` | Low-level network timeout, in seconds |
+| `NETWORK_TIMEOUT` | `10` | Longest pause of the PACS part way through a message, in seconds. A slow PACS that still takes or sends data does not reach it |
 | `CONNECTION_TIMEOUT` | `10` | TCP connection timeout, in seconds |
 
 For the two switches, `true`, `1`, `yes` and `on` mean on, and any other value means off. If a timeout is empty or not a whole number, the gateway uses the default.

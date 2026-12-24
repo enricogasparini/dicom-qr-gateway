@@ -27,6 +27,7 @@ from pynetdicom.sop_class import (  # type: ignore[attr-defined]
 
 from services import dicom_client
 from services.dicom_client import DicomOperationError
+from services.limited_socket import LimitedSocket
 
 PATIENT = "AB-123"
 OTHER_PATIENT = "ABX123"
@@ -458,6 +459,122 @@ def test_response_that_breaks_the_protocol_has_its_own_message(client, pacs):
 
     pacs.on_request = answer
     assert _message(client, pacs) == "PACS sent a response that the gateway cannot read"
+
+
+# --- a PACS that stops part way through a message -----------------------------
+
+
+def _in_time(call):
+    """Return what ``call`` returns, or fail if it takes 60 seconds."""
+    results = []
+    thread = threading.Thread(target=lambda: results.append(call()), daemon=True)
+    thread.start()
+    thread.join(60)
+    assert results, "the request did not end"
+    return results[0]
+
+
+@pytest.fixture
+def short_network_timeout(short_timeouts, monkeypatch):
+    monkeypatch.setattr("config.NETWORK_TIMEOUT", 0.5)
+
+
+@pytest.fixture
+def stop_part_way():
+    """A handler that starts an answer, and then does nothing until the test ends."""
+    end = threading.Event()
+
+    def stop(event):
+        # The header announces 256 bytes that never come.
+        event.assoc.dul.socket.socket.sendall(b"\x04\x00\x00\x00\x01\x00")
+        end.wait(90)
+
+    yield stop
+    end.set()
+
+
+def test_answer_that_stops_part_way_is_a_timeout(
+    client, pacs, short_network_timeout, stop_part_way, caplog
+):
+    pacs.on_request = stop_part_way
+    assert _in_time(lambda: _message(client, pacs)) == "PACS did not answer in time"
+    assert "stopped part way through a message for 0.5 seconds" in caplog.text
+
+
+def test_retrieve_whose_answer_stops_part_way_fails_its_study(
+    client, pacs, short_network_timeout, stop_part_way
+):
+    pacs.matches = [_study(PATIENT, "1.2.1"), _study(PATIENT, "1.2.2")]
+
+    def stop_on_the_first(event):
+        if pacs.moves == [event.request.Identifier.getvalue()]:
+            stop_part_way(event)
+
+    pacs.on_request = stop_on_the_first
+    r = _in_time(lambda: client.post("/qr", json=_body(pacs)))
+    assert r.status_code == 207
+    assert r.json()["success_count"] == 1
+
+
+def test_pacs_that_stops_reading_the_query_is_a_timeout(pacs, short_network_timeout):
+    wake = threading.Event()
+    pacs.server.bind(evt.EVT_ACCEPTED, lambda event: event.assoc.bind(evt.EVT_PDU_RECV, stop))
+
+    def stop(event):
+        wake.wait(90)
+
+    def find():
+        try:
+            return _find(pacs, PATIENT, ["CT"] * 3_000_000)
+        except DicomOperationError as exc:
+            return exc.reason
+
+    try:
+        assert _in_time(find) == "PACS did not answer in time"
+    finally:
+        wake.set()
+
+
+@pytest.fixture
+def limited_pair(monkeypatch):
+    """A limited socket, its peer with small windows, and the timeouts that it reported."""
+    monkeypatch.setattr("services.limited_socket._CHECK_SECS", 0.05)
+    timeouts = []
+    with socket.socket() as server:
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        ours = socket.create_connection(server.getsockname())
+        ours.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 131072)
+        peer, _ = server.accept()
+    with LimitedSocket(ours.detach(), 0.5, lambda: timeouts.append(None)) as limited, peer:
+        yield limited, peer, timeouts
+
+
+def test_slow_reader_gets_everything(limited_pair):
+    limited, peer, timeouts = limited_pair
+    data = bytes(range(256)) * 1600
+    received = bytearray()
+
+    def read():
+        # So slow that the send buffer has no room again before the limit.
+        while len(received) < len(data):
+            time.sleep(0.02)
+            received.extend(peer.recv(2048))
+
+    thread = threading.Thread(target=read, daemon=True)
+    thread.start()
+    assert limited.send(data) == len(data)
+    thread.join(20)
+    assert bytes(received) == data
+    assert timeouts == []
+
+
+def test_reader_that_stops_is_a_timeout(limited_pair):
+    limited, _, timeouts = limited_pair
+    with pytest.raises(TimeoutError):
+        limited.send(bytes(1_000_000))
+    assert timeouts == [None]
 
 
 # --- one failed C-MOVE does not take the later studies with it ----------------
