@@ -46,6 +46,7 @@ _STATUS_MOVE_WARNING = 0xB000
 
 # Query fields we request from the PACS on every C-FIND.
 _FIND_RETURN_FIELDS = (
+    "IssuerOfPatientID",
     "PatientName",
     "PatientBirthDate",
     "StudyDescription",
@@ -131,7 +132,10 @@ def _check_match(dataset: Dataset | None, patient_id: str) -> Dataset:
     if not returned_id:
         raise DicomOperationError("C-FIND", "PACS returned a study without a patient ID")
     if returned_id != patient_id.strip(" "):
-        raise DicomOperationError("C-FIND", "PACS returned a study for a different patient ID")
+        raise DicomOperationError(
+            "C-FIND",
+            "PACS returned a study for a different patient ID, or the same ID written another way",
+        )
     if not str(getattr(dataset, "StudyInstanceUID", None) or "").strip():
         raise DicomOperationError("C-FIND", "PACS returned a study without a Study Instance UID")
     return dataset
@@ -156,14 +160,29 @@ def _has_requested_modality(dataset: Dataset, modalities: list[str]) -> bool:
     return not returned.isdisjoint(modalities)
 
 
-def _move_outcome(code: int, counts: dict[str, int]) -> _MoveOutcome:
-    """Judge one C-MOVE from its final status and its sub-operation counts."""
-    completed = counts.get("Completed")
-    failed = counts.get("Failed")
-    warned = counts.get("Warning")
-    if code == _STATUS_SUCCESS and not failed:
+def _sub_operations(status: Dataset | None, name: str) -> int | None:
+    count = getattr(status, f"NumberOf{name}Suboperations", None)
+    return None if count is None else int(count)
+
+
+def _move_outcome(responses: list[Dataset | None]) -> _MoveOutcome:
+    """Judge one C-MOVE from its final response.
+
+    An earlier response describes a retrieve that is still running, so a count
+    of 0 in it proves nothing. A count above 0 does: that many images had
+    already failed, or had already arrived.
+    """
+    final = responses[-1] if responses else None
+    code = int(getattr(final, "Status", -1))
+    completed = _sub_operations(final, "Completed")
+    failed = _sub_operations(final, "Failed")
+    warned = _sub_operations(final, "Warning")
+    if any(_sub_operations(response, "Failed") for response in responses):
+        return _MoveOutcome.FAILED
+    if code == _STATUS_SUCCESS:
         if completed is None:
-            return _MoveOutcome.UNCONFIRMED
+            arrived = any(_sub_operations(response, "Completed") for response in responses)
+            return _MoveOutcome.STORED if arrived else _MoveOutcome.UNCONFIRMED
         return _MoveOutcome.STORED if completed > 0 else _MoveOutcome.FAILED
     # A warning can mean that some images failed, so here the PACS must say that none did.
     if code == _STATUS_MOVE_WARNING and failed == 0:
@@ -229,7 +248,9 @@ def c_find_studies(
 
     Returns a list of ``Dataset`` objects (one per matching study). May
     raise :class:`DicomOperationError` on protocol or network failure, or if
-    any match is not shown to be a study for ``patient_id``.
+    any match is not shown to be a study for ``patient_id``, or if the
+    matches do not share one issuer of that ID. A study that the PACS returns
+    twice appears once.
     """
     ae = AE(ae_title=scu_ae_title)
     ae.add_requested_context(StudyRootQueryRetrieveInformationModelFind)
@@ -244,7 +265,8 @@ def c_find_studies(
         modalities,
     )
 
-    results: list[Dataset] = []
+    results: dict[str, Dataset] = {}
+    issuers: set[str] = set()
     with _association(ae, "C-FIND", pacs_ip, pacs_port, pacs_ae_title) as assoc:
         try:
             responses = assoc.send_c_find(query, StudyRootQueryRetrieveInformationModelFind)
@@ -259,15 +281,23 @@ def c_find_studies(
                 continue
             if code in _STATUSES_PENDING:
                 match = _check_match(dataset, patient_id)
+                # An ID is unique only within its issuer. Without an issuer, a study could
+                # belong to anyone with that ID, so "none" counts as an issuer of its own.
+                issuers.add(str(getattr(match, "IssuerOfPatientID", None) or "").strip(" "))
+                if len(issuers) > 1:
+                    raise DicomOperationError(
+                        "C-FIND",
+                        "PACS returned studies that do not share one issuer of the patient ID",
+                    )
                 if modalities and not _has_requested_modality(match, modalities):
                     logger.info("C-FIND: dropped a match outside the requested modalities")
                     continue
-                results.append(match)
+                results.setdefault(str(match.StudyInstanceUID).strip(), match)
                 continue
             logger.warning("C-FIND unexpected status: 0x%04x", code)
             raise DicomOperationError("C-FIND", f"PACS returned status 0x{code:04x}")
 
-    return results
+    return list(results.values())
 
 
 def c_move_studies(
@@ -308,22 +338,17 @@ def c_move_studies(
         for uid in study_instance_uids:
             query = _study_query(patient_id)
             query.StudyInstanceUID = uid
-            code = -1
-            counts: dict[str, int] = {}
             try:
-                for status, _ in assoc.send_c_move(
-                    query, move_destination_ae, StudyRootQueryRetrieveInformationModelMove
-                ):
-                    code = int(getattr(status, "Status", -1))
-                    # The last count that the PACS gave stands in for one missing at the end.
-                    for name in ("Completed", "Failed", "Warning"):
-                        count = getattr(status, f"NumberOf{name}Suboperations", None)
-                        if count is not None:
-                            counts[name] = int(count)
+                responses = [
+                    status
+                    for status, _ in assoc.send_c_move(
+                        query, move_destination_ae, StudyRootQueryRetrieveInformationModelMove
+                    )
+                ]
             except Exception as exc:  # per-study isolation: don't abort the batch
                 logger.warning("C-MOVE failed for UID %s: %s", uid, exc)
                 continue
-            outcome = _move_outcome(code, counts)
+            outcome = _move_outcome(responses)
             outcomes[outcome] += 1
             if outcome is not _MoveOutcome.STORED:
                 logger.warning("C-MOVE %s for UID %s", outcome.value, uid)

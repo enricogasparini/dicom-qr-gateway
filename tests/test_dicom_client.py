@@ -372,16 +372,38 @@ class TestCMoveStudies:
     @pytest.mark.parametrize(
         ("pending", "final", "expected"),
         [
+            # Some images arrived and the PACS says that all did.
             ({"completed": 2, "failed": 0}, {}, STORED),
+            # A failure during the retrieve stays a failure.
             ({"completed": 2, "failed": 1}, {}, FAILED),
-            ({"completed": 0, "failed": 0}, {}, FAILED),
+            ({"completed": 2, "failed": 1}, {"completed": 3, "failed": 0}, FAILED),
+            # A count of 0 on the way says nothing about the end.
+            ({"completed": 0, "failed": 0}, {}, UNCONFIRMED),
+            ({"warning": 1, "failed": 0}, {}, UNCONFIRMED),
             # The final response has the last word where it gives a count.
             ({"completed": 2, "failed": 0}, {"completed": 0, "failed": 0}, FAILED),
             ({"completed": 1, "failed": 0}, {"completed": 2, "failed": 0}, STORED),
         ],
     )
-    def test_pending_counts_stand_in_for_missing_final_counts(self, pending, final, expected):
+    def test_success_uses_only_what_earlier_counts_prove(self, pending, final, expected):
         assert self._move(_counts(0xFF00, **pending), _counts(0x0000, **final)) == expected
+
+    @pytest.mark.parametrize(
+        ("pending", "final", "expected"),
+        [
+            ({"completed": 2, "failed": 0}, {}, FAILED),
+            ({"completed": 2, "failed": 0, "warning": 1}, {"completed": 3}, FAILED),
+            ({"completed": 2, "failed": 0}, {"failed": 0}, UNCONFIRMED),
+            ({"completed": 2, "failed": 1}, {"completed": 3, "failed": 0}, FAILED),
+            ({"completed": 1, "failed": 0}, {"completed": 2, "failed": 0, "warning": 1}, WARNED),
+        ],
+    )
+    def test_warning_needs_its_own_final_counts(self, pending, final, expected):
+        assert self._move(_counts(0xFF00, **pending), _counts(0xB000, **final)) == expected
+
+    def test_a_later_count_does_not_hide_an_earlier_failure(self):
+        steps = [_counts(0xFF00, failed=1), _counts(0xFF00, failed=0), _counts(0x0000, completed=2)]
+        assert self._move(*steps) == self.FAILED
 
     def test_counts_without_a_final_status_are_a_failure(self):
         # pynetdicom gives an empty status when the association ends early.

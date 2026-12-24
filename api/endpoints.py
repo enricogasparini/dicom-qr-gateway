@@ -94,6 +94,8 @@ def query_and_retrieve(
         status="ok" if outcome.all_succeeded else "partial",
         message=message,
         success_count=outcome.success_count,
+        warning_count=outcome.warning_count,
+        unconfirmed_count=outcome.unconfirmed_count,
         total_count=outcome.total_count,
         patient_id=payload.patient_id,
         study_details=outcome.studies,

@@ -208,6 +208,8 @@ class TestResponseModels:
             status="ok",
             message="done",
             success_count=2,
+            warning_count=0,
+            unconfirmed_count=0,
             total_count=2,
             patient_id="P1",
             study_details=[],

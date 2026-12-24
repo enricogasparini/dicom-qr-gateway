@@ -164,6 +164,8 @@ class MoveResponse(BaseModel):
     status: str
     message: str
     success_count: int
+    warning_count: int
+    unconfirmed_count: int
     total_count: int
     patient_id: str
     study_details: list[StudyDetails]

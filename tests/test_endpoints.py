@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import date
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from fastapi.testclient import TestClient
 from pydicom.dataset import Dataset
 
 from services import dicom_client, qr_service
@@ -164,6 +166,8 @@ class TestQueryRetrieveEndpoint:
         assert body["status"] == "partial"
         assert body["message"] == message
         assert body["success_count"] == success
+        assert body["warning_count"] == warning
+        assert body["unconfirmed_count"] == unconfirmed
         assert body["total_count"] == total
         assert [d["StudyInstanceUID"] for d in body["study_details"]] == uids
 
@@ -273,11 +277,54 @@ class TestPayloadValidation:
         errors = r.json()["errors"]
         assert [(e["loc"], e["input"]) for e in errors] == [(["body", "pacs_port"], "Infinity")]
 
+    @pytest.mark.parametrize("content_type", ["text/plain", "application/octet-stream", None])
+    @pytest.mark.parametrize("body", [b'{"patient_id": "SECRET-1"}', b"\xff\xfeSECRET-1"])
+    def test_body_that_is_not_sent_as_json_returns_400(self, client, caplog, content_type, body):
+        headers = {"Content-Type": content_type} if content_type else {}
+        with caplog.at_level(logging.DEBUG):
+            r = client.post("/q", content=body, headers=headers)
+        assert r.status_code == 400
+        assert r.json()["message"] == "Invalid request payload"
+        assert "SECRET-1" not in caplog.text
+
+    @pytest.mark.parametrize("depth", [200, 5000, 200_000])
+    def test_deeply_nested_body_returns_400(self, client, caplog, depth):
+        nested = "[" * depth + "1" + "]" * depth
+        body = f'{{"patient_id": "SECRET-1", "extra": {nested}}}'
+        with caplog.at_level(logging.DEBUG):
+            r = client.post("/q", content=body, headers={"Content-Type": "application/json"})
+        assert r.status_code == 400
+        assert "SECRET-1" not in caplog.text
+
     def test_unpaired_surrogate_returns_400(self, client):
         # JSON can carry this text, but UTF-8 cannot.
         body = r'{"patient_id": "\ud800", "\ud800": 1}'
         r = client.post("/q", content=body, headers={"Content-Type": "application/json"})
         assert r.status_code == 400
+
+
+def test_unexpected_error_never_logs_the_text_of_an_exception(app, q_payload, caplog):
+    # The text can repeat the request. The server logs any exception that leaves the app,
+    # so this client raises it as the server would.
+    def fail(payload):
+        try:
+            raise ValueError(f"inner {payload.patient_id}")
+        except ValueError as exc:
+            raise RuntimeError(f"outer {payload.patient_id}") from exc
+
+    q_payload["patient_id"] = "SECRET-1"
+    with (
+        caplog.at_level(logging.WARNING),
+        patch.object(qr_service, "query_studies", side_effect=fail),
+    ):
+        r = TestClient(app, raise_server_exceptions=True).post("/q", json=q_payload)
+    assert r.status_code == 500
+    assert r.json()["correlation_id"] == r.headers["X-Correlation-ID"]
+    assert "SECRET-1" not in caplog.text + r.text
+    # Enough remains to find the fault.
+    assert r.json()["correlation_id"] in caplog.text
+    assert "RuntimeError" in caplog.text
+    assert "in fail" in caplog.text
 
 
 def test_not_found_returns_json(client):

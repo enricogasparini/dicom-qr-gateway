@@ -204,6 +204,8 @@ def test_a_match_for_another_patient_stops_the_request(
         r = client.post("/qr", json=_body(pacs, patient_id=requested))
     assert r.status_code == 502
     assert r.json()["operation"] == "C-FIND"
+    if returned and isinstance(returned, str):
+        assert r.json()["message"].endswith("or the same ID written another way")
     assert pacs.moves == []
     assert pacs.stored == []
     if isinstance(returned, str) and returned not in ("", "123"):
@@ -253,3 +255,51 @@ def test_a_success_that_sent_no_image_is_a_failure(client, pacs):
     assert pacs.stored == []
     assert r.status_code == 502
     assert r.json()["operation"] == "C-MOVE"
+
+
+ISSUER_ERROR = "PACS returned studies that do not share one issuer of the patient ID"
+
+
+def test_the_query_asks_for_the_issuer(client, pacs):
+    pacs.matches = [_study(PATIENT, "1.2.1", IssuerOfPatientID="SITE-A")]
+    assert client.post("/qr", json=_body(pacs)).status_code == 200
+    assert [_element(raw, 0x0010, 0x0021) for raw in pacs.finds] == [b""]
+
+
+@pytest.mark.parametrize(
+    "issuers",
+    [("SITE-A", "SITE-B"), ("SITE-A", None), (None, "SITE-A"), ("SITE-A", ""), ("a", "A")],
+)
+@pytest.mark.parametrize("filters", [{}, {"modalities": ["CT"], "max_results": 1}])
+def test_one_id_from_two_issuers_stops_the_request(client, pacs, caplog, issuers, filters):
+    for number, issuer in enumerate(issuers):
+        study = _study(PATIENT, f"1.2.{number}", ModalitiesInStudy=["CT", "US"][number])
+        if issuer is not None:
+            study.IssuerOfPatientID = issuer
+        pacs.matches.append(study)
+    r = client.post("/qr", json=_body(pacs, **filters))
+    assert r.status_code == 502
+    assert r.json()["message"] == ISSUER_ERROR
+    assert "SITE" not in r.text + caplog.text
+    assert pacs.moves == []
+
+
+@pytest.mark.parametrize("issuers", [("SITE-A", " SITE-A "), (None, ""), (None, None)])
+def test_one_issuer_or_none_at_all_is_accepted(client, pacs, issuers):
+    for number, issuer in enumerate(issuers):
+        study = _study(PATIENT, f"1.2.{number}")
+        if issuer is not None:
+            study.IssuerOfPatientID = issuer
+        pacs.matches.append(study)
+    r = client.post("/qr", json=_body(pacs))
+    assert r.status_code == 200
+    assert len(pacs.moves) == 2
+
+
+def test_a_study_that_the_pacs_returns_twice_moves_once(client, pacs):
+    pacs.matches = [_study(PATIENT, uid) for uid in ("1.2.1", "1.2.2", "1.2.1")]
+    r = client.post("/qr", json=_body(pacs))
+    assert r.status_code == 200
+    assert r.json()["total_count"] == 2
+    assert len(r.json()["study_details"]) == 2
+    assert [_element(raw, 0x0020, 0x000D) for raw in pacs.moves] == [b"1.2.1\x00", b"1.2.2\x00"]
