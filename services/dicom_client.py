@@ -15,15 +15,15 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
 from pydicom import config as pydicom_config
 from pydicom.dataset import Dataset
-from pynetdicom import AE
+from pynetdicom import AE, evt
+from pynetdicom.pdu import A_ABORT_RQ
 from pynetdicom.sop_class import (  # type: ignore[attr-defined]
     StudyRootQueryRetrieveInformationModelFind,
     StudyRootQueryRetrieveInformationModelMove,
@@ -172,8 +172,8 @@ def _move_outcome(responses: list[Dataset | None]) -> _MoveOutcome:
     of 0 in it proves nothing. A count above 0 does: that many images had
     already failed, or had already arrived.
     """
-    final = responses[-1] if responses else None
-    code = int(getattr(final, "Status", -1))
+    final = responses[-1]
+    code = getattr(final, "Status", None)
     completed = _sub_operations(final, "Completed")
     failed = _sub_operations(final, "Failed")
     warned = _sub_operations(final, "Warning")
@@ -200,19 +200,85 @@ def _configure_ae(ae: AE) -> None:
     ae.connection_timeout = config.CONNECTION_TIMEOUT
 
 
-@contextmanager
-def _association(
-    ae: AE, operation: str, pacs_ip: str, pacs_port: int, pacs_ae_title: str
-) -> Iterator[Any]:
-    """Open a DICOM association and guarantee it is released.
+class _Association:
+    """An open association, with what is needed to say why it failed."""
 
-    Raises :class:`DicomOperationError` with a safe reason on network
-    failure or if the PACS rejects the association. Release errors are
-    logged and swallowed (non-fatal cleanup).
+    def __init__(self) -> None:
+        self.assoc: Any = None
+        self._connected = False
+        self._aborted_here = False
+        self._messages = 0
+        self._answers = 0
+
+    def handlers(self) -> list[Any]:
+        return [
+            (evt.EVT_CONN_OPEN, self._on_connection),
+            (evt.EVT_PDU_SENT, self._on_sent),
+            (evt.EVT_DIMSE_RECV, self._on_message),
+        ]
+
+    def _on_connection(self, _event: Any) -> None:
+        self._connected = True
+
+    def _on_sent(self, event: Any) -> None:
+        if isinstance(event.pdu, A_ABORT_RQ):
+            self._aborted_here = True
+
+    def _on_message(self, _event: Any) -> None:
+        self._messages += 1
+
+    def answers(self, responses: Iterable[Any]) -> Iterator[Any]:
+        """Pass on the responses to one request, and count those that hold a status."""
+        self._messages = self._answers = 0
+        for status, dataset in responses:
+            if getattr(status, "Status", None) is not None:
+                self._answers += 1
+            yield status, dataset
+
+    def refusal(self, operation: str) -> str:
+        """Say why the association did not open."""
+        if self.assoc.is_rejected:
+            return "association rejected by PACS"
+        if not self._connected:
+            return "could not connect to PACS"
+        if self.assoc.rejected_contexts:
+            return f"PACS does not support {operation} at study level"
+        return self.failure()
+
+    def failure(self) -> str:
+        """Say why the association ended with no final response.
+
+        pynetdicom reports each case with the same empty status. It sends an abort
+        itself after a timeout or a response that breaks the protocol, and only the
+        second of these comes with a message.
+        """
+        if not self._aborted_here:
+            return "PACS ended the association"
+        if self._messages > self._answers:
+            return "PACS sent a response that the gateway cannot read"
+        return "PACS did not answer in time"
+
+    def close(self) -> None:
+        """Release the association. A failure here is not fatal, so only log it."""
+        try:
+            self.assoc.release()
+        except Exception as exc:
+            logger.warning("Failed to release DICOM association cleanly: %s", exc)
+
+
+def _open_association(
+    ae: AE, operation: str, pacs_ip: str, pacs_port: int, pacs_ae_title: str
+) -> _Association:
+    """Open a DICOM association. The caller must close it.
+
+    Raises :class:`DicomOperationError` with a safe reason if it does not open.
     """
+    link = _Association()
     try:
-        assoc = ae.associate(pacs_ip, pacs_port, ae_title=pacs_ae_title)
-    except (OSError, ConnectionError, TimeoutError) as exc:
+        link.assoc = ae.associate(
+            pacs_ip, pacs_port, ae_title=pacs_ae_title, evt_handlers=link.handlers()
+        )
+    except OSError as exc:
         logger.warning(
             "Network error connecting to PACS %s:%s for %s: %s",
             pacs_ip,
@@ -220,19 +286,15 @@ def _association(
             operation,
             exc,
         )
-        raise DicomOperationError(operation, "network error connecting to PACS") from exc
+        raise DicomOperationError(operation, "could not connect to PACS") from exc
 
-    if not assoc.is_established:
-        logger.warning("Association rejected by %s:%s for %s", pacs_ip, pacs_port, operation)
-        raise DicomOperationError(operation, "association rejected by PACS")
-
-    try:
-        yield assoc
-    finally:
-        try:
-            assoc.release()
-        except Exception as exc:  # release failure is non-fatal, just log
-            logger.warning("Failed to release DICOM association cleanly: %s", exc)
+    if not link.assoc.is_established:
+        reason = link.refusal(operation)
+        logger.warning(
+            "No association with %s:%s for %s: %s", pacs_ip, pacs_port, operation, reason
+        )
+        raise DicomOperationError(operation, reason)
+    return link
 
 
 def c_find_studies(
@@ -267,16 +329,20 @@ def c_find_studies(
 
     results: dict[str, Dataset] = {}
     issuers: set[str] = set()
-    with _association(ae, "C-FIND", pacs_ip, pacs_port, pacs_ae_title) as assoc:
+    link = _open_association(ae, "C-FIND", pacs_ip, pacs_port, pacs_ae_title)
+    try:
         try:
-            responses = assoc.send_c_find(query, StudyRootQueryRetrieveInformationModelFind)
+            responses = link.assoc.send_c_find(query, StudyRootQueryRetrieveInformationModelFind)
         except ValueError as exc:
             raise DicomOperationError("C-FIND", "the query cannot be sent as DICOM text") from exc
-        for status, dataset in responses:
-            if status is None:
-                logger.warning("C-FIND: no status returned (timeout or abort)")
-                raise DicomOperationError("C-FIND", "no status returned from PACS")
-            code = int(getattr(status, "Status", -1))
+        except RuntimeError as exc:  # the association has already ended
+            raise DicomOperationError("C-FIND", link.failure()) from exc
+        for status, dataset in link.answers(responses):
+            code = getattr(status, "Status", None)
+            if code is None:
+                reason = link.failure()
+                logger.warning("C-FIND: no final response: %s", reason)
+                raise DicomOperationError("C-FIND", reason)
             if code == _STATUS_SUCCESS:
                 continue
             if code in _STATUSES_PENDING:
@@ -296,6 +362,8 @@ def c_find_studies(
                 continue
             logger.warning("C-FIND unexpected status: 0x%04x", code)
             raise DicomOperationError("C-FIND", f"PACS returned status 0x{code:04x}")
+    finally:
+        link.close()
 
     return list(results.values())
 
@@ -314,8 +382,12 @@ def c_move_studies(
 
     Returns a :class:`MoveResult` with aggregate counts. Per-study
     errors are logged and counted as failures (in ``total_count`` only)
-    but do not raise. Association-level failures raise
-    :class:`DicomOperationError`.
+    but do not raise. A study whose C-MOVE ends the association fails alone,
+    and the ones after it go over a new association. No study is sent twice.
+
+    Raises :class:`DicomOperationError` if the first association does not open.
+    If a later one does not, the studies that are left count as failed, because
+    the destination can already have the earlier ones.
     """
     if not study_instance_uids:
         return MoveResult(success_count=0, total_count=0)
@@ -334,24 +406,50 @@ def c_move_studies(
     )
 
     outcomes: Counter[_MoveOutcome] = Counter()
-    with _association(ae, "C-MOVE", pacs_ip, pacs_port, pacs_ae_title) as assoc:
-        for uid in study_instance_uids:
+    link: _Association | None = _open_association(ae, "C-MOVE", pacs_ip, pacs_port, pacs_ae_title)
+    try:
+        for position, uid in enumerate(study_instance_uids):
+            if link is None or not link.assoc.is_established:
+                link = None
+                try:
+                    link = _open_association(ae, "C-MOVE", pacs_ip, pacs_port, pacs_ae_title)
+                except DicomOperationError as exc:
+                    for left in study_instance_uids[position:]:
+                        logger.warning("C-MOVE not sent for UID %s: %s", left, exc.reason)
+                    break
             query = _study_query(patient_id)
             query.StudyInstanceUID = uid
             try:
                 responses = [
                     status
-                    for status, _ in assoc.send_c_move(
-                        query, move_destination_ae, StudyRootQueryRetrieveInformationModelMove
+                    for status, _ in link.answers(
+                        link.assoc.send_c_move(
+                            query, move_destination_ae, StudyRootQueryRetrieveInformationModelMove
+                        )
                     )
                 ]
-                outcome = _move_outcome(responses)
             except Exception as exc:  # per-study isolation: don't abort the batch
+                logger.warning("C-MOVE failed for UID %s: %s", uid, exc)
+                # An answer to this study could still arrive and pass for one to the next.
+                link.close()
+                link = None
+                continue
+            if not responses or getattr(responses[-1], "Status", None) is None:
+                logger.warning("C-MOVE failed for UID %s: %s", uid, link.failure())
+                link.close()
+                link = None
+                continue
+            try:
+                outcome = _move_outcome(responses)
+            except Exception as exc:  # a count that is not a number
                 logger.warning("C-MOVE failed for UID %s: %s", uid, exc)
                 continue
             outcomes[outcome] += 1
             if outcome is not _MoveOutcome.STORED:
                 logger.warning("C-MOVE %s for UID %s", outcome.value, uid)
+    finally:
+        if link is not None:
+            link.close()
 
     return MoveResult(
         success_count=outcomes[_MoveOutcome.STORED],

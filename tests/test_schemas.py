@@ -50,9 +50,11 @@ class TestQueryRequest:
         assert req.max_years_old == 10
         assert req.max_results == 5
 
-    def test_ipv6_accepted(self):
-        req = QueryRequest(**_base(pacs_ip="::1"))
-        assert req.pacs_ip == "::1"
+    @pytest.mark.parametrize("address", ["::1", "2001:db8::1", "::ffff:10.0.0.1", "fe80::1%eth0"])
+    def test_ipv6_is_refused_with_a_reason(self, address):
+        # The pynetdicom version in use opens IPv4 connections only.
+        with pytest.raises(ValidationError, match="IPv6 addresses are not supported"):
+            QueryRequest(**_base(pacs_ip=address))
 
     @pytest.mark.parametrize(
         "hostname",

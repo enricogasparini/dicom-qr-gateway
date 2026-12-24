@@ -7,12 +7,18 @@ network cannot pass unseen. All patients and studies here are synthetic.
 from __future__ import annotations
 
 import logging
+import socket
+import threading
+import time
+from contextlib import contextmanager
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 from pydicom.dataset import Dataset, FileMetaDataset
 from pydicom.uid import ExplicitVRLittleEndian, generate_uid
 from pynetdicom import AE, evt
+from pynetdicom.dimse_primitives import C_ECHO
 from pynetdicom.sop_class import (  # type: ignore[attr-defined]
     SecondaryCaptureImageStorage,
     StudyRootQueryRetrieveInformationModelFind,
@@ -70,15 +76,26 @@ def _element(raw: bytes, group: int, element: int) -> bytes | None:
 @pytest.fixture
 def pacs():
     """A PACS that answers with ``matches`` and sends ``images`` for each C-MOVE."""
-    state = SimpleNamespace(matches=[], find_status=0xFF00, images=1, finds=[], moves=[], stored=[])
+    state = SimpleNamespace(
+        matches=[],
+        find_status=0xFF00,
+        images=1,
+        finds=[],
+        moves=[],
+        stored=[],
+        associations=0,
+        on_request=lambda event: None,
+    )
 
     def on_find(event):
         state.finds.append(event.request.Identifier.getvalue())
+        state.on_request(event)
         for match in state.matches:
             yield state.find_status, match
 
     def on_move(event):
         state.moves.append(event.request.Identifier.getvalue())
+        state.on_request(event)
         yield "127.0.0.1", state.destination_port
         yield state.images
         for _ in range(state.images):
@@ -87,6 +104,9 @@ def pacs():
     def on_store(event):
         state.stored.append(event.request.AffectedSOPInstanceUID)
         return 0x0000
+
+    def on_accepted(event):
+        state.associations += 1
 
     destination_ae = AE(ae_title="DEST")
     destination_ae.add_supported_context(SecondaryCaptureImageStorage, ExplicitVRLittleEndian)
@@ -100,10 +120,15 @@ def pacs():
     server = ae.start_server(
         ("127.0.0.1", 0),
         block=False,
-        evt_handlers=[(evt.EVT_C_FIND, on_find), (evt.EVT_C_MOVE, on_move)],
+        evt_handlers=[
+            (evt.EVT_C_FIND, on_find),
+            (evt.EVT_C_MOVE, on_move),
+            (evt.EVT_ACCEPTED, on_accepted),
+        ],
     )
     state.destination_port = destination.server_address[1]
     state.port = server.server_address[1]
+    state.server = server
     yield state
     server.shutdown()
     destination.shutdown()
@@ -303,3 +328,196 @@ def test_a_study_that_the_pacs_returns_twice_moves_once(client, pacs):
     assert r.json()["total_count"] == 2
     assert len(r.json()["study_details"]) == 2
     assert [_element(raw, 0x0020, 0x000D) for raw in pacs.moves] == [b"1.2.1\x00", b"1.2.2\x00"]
+
+
+# --- each way that a PACS can fail has its own message -----------------------
+
+
+def _refused_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+@contextmanager
+def _raw_server(answer):
+    """A server that takes one connection and does with it what ``answer`` says."""
+    with socket.create_server(("127.0.0.1", 0)) as server:
+
+        def serve():
+            connection, _ = server.accept()
+            with connection:
+                connection.recv(4096)
+                answer(connection)
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        yield server.getsockname()[1]
+        thread.join(5)
+
+
+def _message(client, pacs, **overrides) -> str:
+    body = _body(pacs, **overrides)
+    del body["c_move_ae_title"]
+    r = client.post("/q", json=body)
+    assert r.status_code == 502, r.text
+    return r.json()["message"]
+
+
+@pytest.fixture
+def short_timeouts(monkeypatch):
+    monkeypatch.setattr("config.DIMSE_TIMEOUT", 0.5)
+    monkeypatch.setattr("config.ACSE_TIMEOUT", 0.5)
+
+
+def test_failed_connection_has_its_own_message(client, pacs):
+    assert _message(client, pacs, pacs_port=_refused_port()) == "could not connect to PACS"
+
+
+def test_unknown_host_is_a_failed_connection(client, pacs):
+    assert _message(client, pacs, pacs_ip="no-such-host.invalid") == "could not connect to PACS"
+
+
+def test_rejection_has_its_own_message(client, pacs):
+    ae = AE(ae_title="STRICT")
+    ae.require_called_aet = True
+    ae.add_supported_context(StudyRootQueryRetrieveInformationModelFind)
+    server = ae.start_server(("127.0.0.1", 0), block=False)
+    try:
+        port = server.server_address[1]
+        assert _message(client, pacs, pacs_port=port) == "association rejected by PACS"
+    finally:
+        server.shutdown()
+
+
+def test_missing_service_has_its_own_message(client, pacs):
+    ae = AE(ae_title="PACS")
+    ae.add_supported_context(StudyRootQueryRetrieveInformationModelMove)
+    server = ae.start_server(("127.0.0.1", 0), block=False)
+    try:
+        assert _message(client, pacs, pacs_port=server.server_address[1]) == (
+            "PACS does not support C-FIND at study level"
+        )
+    finally:
+        server.shutdown()
+
+
+def test_no_answer_to_the_association_is_a_timeout(client, pacs, short_timeouts):
+    with _raw_server(lambda connection: time.sleep(1.5)) as port:
+        assert _message(client, pacs, pacs_port=port) == "PACS did not answer in time"
+
+
+def test_connection_closed_instead_of_an_answer_has_its_own_message(client, pacs):
+    with _raw_server(lambda connection: None) as port:
+        assert _message(client, pacs, pacs_port=port) == "PACS ended the association"
+
+
+def test_no_answer_to_the_query_is_a_timeout(client, pacs, short_timeouts):
+    pacs.on_request = lambda event: time.sleep(1.5)
+    assert _message(client, pacs) == "PACS did not answer in time"
+
+
+@pytest.mark.parametrize("how", ["abort", "close"])
+def test_association_that_the_pacs_ends_has_its_own_message(client, pacs, how):
+    def end(event):
+        if how == "abort":
+            event.assoc.abort()
+        else:
+            event.assoc.dul.socket.close()
+
+    pacs.on_request = end
+    assert _message(client, pacs) == "PACS ended the association"
+
+
+def test_association_that_ends_before_the_query_has_its_own_message(client, pacs):
+    real = dicom_client._open_association
+
+    def open_then_lose(*args):
+        link = real(*args)
+        pacs.server.active_associations[0].abort()
+        deadline = time.monotonic() + 5
+        while link.assoc.is_established and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return link
+
+    with patch.object(dicom_client, "_open_association", side_effect=open_then_lose):
+        assert _message(client, pacs) == "PACS ended the association"
+    assert pacs.finds == []
+
+
+def test_response_that_breaks_the_protocol_has_its_own_message(client, pacs):
+    # The answer to a C-FIND must be a C-FIND response, not a C-ECHO one.
+    def answer(event):
+        response = event.request
+        message = C_ECHO()
+        message.MessageIDBeingRespondedTo = response.MessageID
+        message.AffectedSOPClassUID = response.AffectedSOPClassUID
+        message.Status = 0x0000
+        event.assoc.dimse.send_msg(message, event.context.context_id)
+        time.sleep(0.3)
+
+    pacs.on_request = answer
+    assert _message(client, pacs) == "PACS sent a response that the gateway cannot read"
+
+
+# --- one failed C-MOVE does not take the later studies with it ----------------
+
+
+def _moved(pacs) -> list[str]:
+    return [(_element(raw, 0x0020, 0x000D) or b"").decode().rstrip("\0") for raw in pacs.moves]
+
+
+def _fail_on(pacs, uids, fail):
+    def on_request(event):
+        if pacs.moves and _moved(pacs)[-1] in uids:
+            fail(event)
+
+    pacs.on_request = on_request
+
+
+@pytest.mark.parametrize("fail", [lambda e: time.sleep(1.2), lambda e: e.assoc.abort()])
+@pytest.mark.parametrize(
+    ("failing", "stored"),
+    [(["1.2.1"], 2), (["1.2.2"], 2), (["1.2.3"], 2), (["1.2.1", "1.2.2"], 1)],
+)
+def test_later_studies_move_after_one_fails(client, pacs, short_timeouts, failing, stored, fail):
+    uids = ["1.2.1", "1.2.2", "1.2.3"]
+    pacs.matches = [_study(PATIENT, uid) for uid in uids]
+    _fail_on(pacs, failing, fail)
+    r = client.post("/qr", json=_body(pacs))
+    assert r.status_code == 207
+    assert (r.json()["success_count"], r.json()["total_count"]) == (stored, 3)
+    # Each study goes out once, the failed one included.
+    assert _moved(pacs) == uids
+
+
+def test_studies_share_one_association_while_nothing_fails(client, pacs):
+    pacs.matches = [_study(PATIENT, uid) for uid in ("1.2.1", "1.2.2", "1.2.3")]
+    assert client.post("/qr", json=_body(pacs)).status_code == 200
+    assert pacs.associations == 2  # one for the C-FIND and one for every C-MOVE
+
+
+def test_pacs_that_goes_away_keeps_the_studies_already_stored(client, pacs, caplog):
+    pacs.matches = [_study(PATIENT, uid) for uid in ("1.2.1", "1.2.2", "1.2.3", "1.2.4")]
+    real = dicom_client._open_association
+    opened = []
+
+    def open_twice(*args):
+        opened.append(args)
+        if len(opened) > 2:
+            raise DicomOperationError("C-MOVE", "could not connect to PACS")
+        return real(*args)
+
+    _fail_on(pacs, ["1.2.2"], lambda event: event.assoc.abort())
+    with (
+        caplog.at_level(logging.WARNING, logger="services.dicom_client"),
+        patch.object(dicom_client, "_open_association", side_effect=open_twice),
+    ):
+        r = client.post("/qr", json=_body(pacs))
+    assert r.status_code == 207
+    assert (r.json()["success_count"], r.json()["total_count"]) == (1, 4)
+    assert _moved(pacs) == ["1.2.1", "1.2.2"]
+    # One failed attempt to connect is enough, and the log names every study.
+    assert len(opened) == 3
+    for uid in ("1.2.2", "1.2.3", "1.2.4"):
+        assert f"UID {uid}" in caplog.text

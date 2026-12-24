@@ -47,6 +47,7 @@ Issues = "https://github.com/enricogasparini/dicom-qr-gateway/issues"
 
 [tool.setuptools]
 packages = ["api", "services"]
+py-modules = ["__version__", "app", "config"]
 
 [tool.setuptools.dynamic]
 version = { attr = "__version__.__version__" }
