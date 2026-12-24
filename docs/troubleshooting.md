@@ -17,9 +17,12 @@ The `message` in the body points to the cause:
 
 | Message | Cause | What to do |
 |---|---|---|
-| `association rejected by PACS` | The PACS refused the AE title, or the gateway could not connect or resolve the hostname | Look for `unable to connect to remote` in the logs. If it is there, check the address, port and firewall. If not, check that the PACS knows `c_find_ae_title` |
-| `network error connecting to PACS` | The connection raised a network error. This is rare, because most connection failures give the message above | Check the address, port and firewall |
-| `PACS returned status 0x-001` | The query timed out, or the PACS ended the association | Look for `DIMSE timeout reached` in the logs. If it is there, raise `DIMSE_TIMEOUT`. If not, check the PACS logs |
+| `could not connect to PACS` | Nothing answered at the address and port, or the hostname did not resolve to an IPv4 address | Check the address, port and firewall. The logs give the network error after `TCP Initialisation Error` |
+| `association rejected by PACS` | The PACS answered and refused the association, often because it does not know an AE title | Check `pacs_ae_title`, and check that the PACS knows `c_find_ae_title`. The logs give the reason that the PACS sent |
+| `PACS does not support C-FIND at study level`, or the same for C-MOVE | The PACS accepted the association but not that operation | Ask whoever runs the PACS to allow the operation for `c_find_ae_title` |
+| `PACS did not answer in time` | The PACS sent no answer within `ACSE_TIMEOUT` for the association, or `DIMSE_TIMEOUT` for the query | Check that the PACS is running. If it is only slow, raise the timeout that the logs name |
+| `PACS ended the association` | The PACS aborted the association or closed the connection before its final answer | Check the PACS logs |
+| `PACS sent a response that the gateway cannot read` | The response breaks the DICOM protocol | Report the fault to whoever runs the PACS |
 | `PACS did not confirm that any study was stored in full` | Every C-MOVE failed, sent no images, stored only some of them, or got no final answer | Follow [the steps for a 207](#the-retrieve-returns-207), from step 3. Check the destination before you retry, because some images may have arrived |
 | `PACS returned a study for a different patient ID, or the same ID written another way` | The PACS returned another patient's study, or wrote the ID in another way. The gateway stops, and retrieves nothing | Find the ID in the PACS and send it [exactly as stored](reference.md#patient-id-check), with the same case and leading zeros. If it already matches, report the fault to whoever runs the PACS |
 | `PACS returned studies that do not share one issuer of the patient ID` | The PACS holds the ID for more than one issuer, or gives an issuer for only some studies. [They may belong to different people](reference.md#issuer-check) | Find the patient's studies in the PACS itself. Ask whoever runs the PACS to correct studies that lack an issuer |
@@ -36,7 +39,8 @@ The `message` in the body points to the cause:
 2. If it is `Operation completed, but not every study is confirmed as stored`, find `C-MOVE unconfirmed` in the logs. Check at the destination that each study it names has all its images.
 3. Otherwise, find `C-MOVE unsuccessful for UID` or `C-MOVE failed for UID` in the logs, which name each failed study.
 4. Check that the PACS knows `c_move_ae_title`, with the right address and port for the destination.
-5. If a study fails and all those after it fail too, look for `DIMSE timeout reached` in the logs. If it is there, raise `DIMSE_TIMEOUT`.
+5. For `C-MOVE failed for UID`, the log line ends with the reason. If it is `PACS did not answer in time`, raise `DIMSE_TIMEOUT`. The PACS may still be sending that study, so check the destination before you retry.
+6. `C-MOVE not sent for UID` names a study that the gateway never asked for, because it could not open a new association. The line ends with the reason.
 
 ## The query returns 404
 

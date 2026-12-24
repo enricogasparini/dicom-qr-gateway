@@ -39,6 +39,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   standard error body, without the counts or `study_details`. Clients that
   tested for a `success_count` of 0 must now handle the 502. A 207 can still have
   a `success_count` of 0, when the PACS stored studies with warnings.
+- **Breaking:** an IPv6 `pacs_ip` returns 400 with the reason. In 1.0.0 it returned 502, because
+  the DICOM library opens IPv4 connections only.
+- The message of a 502 separates a failed connection from a rejection, and a timeout from an
+  association that the PACS ended. A missing service and an unreadable response also have their own.
+  In 1.0.0 several of these shared `association rejected by PACS` or `PACS returned status 0x-001`.
 - The message of a 207 is `Operation completed with warnings` when the destination stored
   every study in full, but some with warnings. In 1.0.0 it said `with errors`.
 - A 207 can have the message `Operation completed, but not every study is confirmed as stored`.
@@ -58,6 +63,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A match without a Study Instance UID returns 502. In 1.0.0 the gateway dropped it, and
   could answer 404 as if the patient had no studies.
 - `/qr` retrieves a study once if the PACS returns it twice.
+- A C-MOVE that times out, or that ends the association, fails only its own study. In 1.0.0 every
+  later study in the request failed too. The gateway never sends the failed study again.
+- An installed package holds `app.py`, `config.py` and `__version__.py`. In 1.0.0 it lacked them
+  and could not start.
 - A number such as `Infinity` or `NaN` in the request returns 400, and so does a body that is not
   sent as JSON. In 1.0.0 both caused a 500.
 

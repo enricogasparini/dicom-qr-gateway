@@ -23,7 +23,7 @@ This reference covers the code on `main`, which can be ahead of the latest relea
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `pacs_ip` | string | yes | IPv4 address or hostname of the PACS. Validation also accepts IPv6, but [the connection fails](#limits) |
+| `pacs_ip` | string | yes | IPv4 address or hostname of the PACS. An [IPv6 address](#limits) returns 400 |
 | `pacs_port` | integer, 1 to 65535 | yes | TCP port of the PACS |
 | `pacs_ae_title` | string, 1 to 16 characters | yes | AE title of the PACS |
 | `c_find_ae_title` | string, 1 to 16 characters | yes | AE title that the gateway uses as the C-FIND SCU, and as the C-MOVE SCU for `/qr` |
@@ -144,6 +144,10 @@ A PACS can report success when it sent no images, so the gateway also reads the 
 | Any | An image failed, in the final or any progress response | Failed |
 | Any other case | Any | Failed |
 
+The C-MOVEs share one association. If a study times out, or the PACS ends the association, only that study fails. The gateway opens a new association for the studies after it, and sends no study twice.
+
+If the new association does not open, the gateway stops, and the studies that are left count as failed. The logs name each of them.
+
 ## Status codes
 
 | Code | Meaning |
@@ -153,7 +157,7 @@ A PACS can report success when it sent no images, so the gateway also reads the 
 | 400 | Invalid request. The `errors` list names each field, the problem and the value sent. A number such as `Infinity` comes back as a string, and a body not sent as `application/json` as the name of its type |
 | 404 | No studies matched the query |
 | 500 | Unexpected server error |
-| 502 | The DICOM operation failed. Examples are a rejected association, a network error, a study for a different patient ID or issuer, and a retrieve in which every study failed |
+| 502 | The DICOM operation failed. Examples are a rejected association, a failed connection, a timeout, a study for a different patient ID or issuer, and a retrieve in which every study failed |
 
 Every response has an `X-Correlation-ID` header. The bodies of 400, 500 and 502 responses also carry a `correlation_id`, but the body of a 404 does not. For 500 and 502, use the ID to find the error in the server logs. For a 500, the log gives the type of error and its place in the code, but not its text, which could hold patient data. The gateway does not log the reason for a 400, so read its `errors` list instead.
 
@@ -194,9 +198,9 @@ The port is not a setting. `make run` and the Docker image both pass `--port 600
 | The gateway sends several `modalities` as one list, and DICOM does not define how a PACS must match a list in that field | A PACS that reads the list as one value may return no studies, and the gateway then answers 404. Send one modality for each request to such a PACS |
 | Some PACS return no Issuer of Patient ID | The gateway cannot tell apart [two people who share an ID](#issuer-check). Do not use it with such an archive if that archive holds IDs from more than one issuer |
 | The request cannot name an issuer | If only one issuer has studies, the gateway returns them, even if you meant a patient of another issuer |
-| pynetdicom 2.x opens IPv4 sockets only | A request with an IPv6 address passes validation, then returns 502 |
+| pynetdicom 2.x opens IPv4 sockets only | An IPv6 `pacs_ip` returns 400. A hostname must resolve to an IPv4 address |
 | `/qr` keeps the HTTP request open until the last C-MOVE ends | A client or proxy with a short timeout may give up first |
-| A C-MOVE that gets no response within `DIMSE_TIMEOUT` ends the association | That study and all those after it count as failed |
+| A C-MOVE that gets no response within `DIMSE_TIMEOUT` ends the association | That study counts as failed, though its images may still arrive. The gateway never asks for it again, and [opens a new association](#how-the-gateway-judges-a-retrieve) for the rest. Each such study adds up to `DIMSE_TIMEOUT` to the request |
 | The gateway does not support DICOM TLS | The gateway sends PACS traffic without encryption |
 
 ## Glossary
