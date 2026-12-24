@@ -93,7 +93,7 @@ This example matches the [sample PACS](samples/pacs/README.md). Inside a contain
 2. `services/qr_service.py` asks `services/dicom_client.py` for a study-level C-FIND by patient ID. The gateway checks the patient ID, its issuer and the modality of every match.
 3. The service drops studies older than `max_years_old`, sorts the rest by date and time with the newest first and keeps at most `max_results`.
 4. `services/study_mapper.py` turns each DICOM dataset into the JSON that the caller receives.
-5. For `/qr`, the client opens a second association and sends one C-MOVE at a time, for each study.
+5. For `/qr`, the client opens a second association and sends one C-MOVE at a time, for each study. If a study ends the association, the client opens another for the rest.
 
 The PACS sends the images straight to the C-MOVE destination. The gateway never receives them, and stores no state.
 

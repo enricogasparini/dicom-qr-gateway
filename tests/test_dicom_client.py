@@ -190,7 +190,7 @@ class TestCFindStudies:
         ae = MagicMock()
         ae.associate.side_effect = ConnectionRefusedError("refused")
         with patch.object(dicom_client, "AE", return_value=ae):
-            with pytest.raises(DicomOperationError, match="network error"):
+            with pytest.raises(DicomOperationError, match="could not connect"):
                 dicom_client.c_find_studies(
                     pacs_ip="10.0.0.1",
                     pacs_port=104,
@@ -203,7 +203,7 @@ class TestCFindStudies:
         ae = MagicMock()
         ae.associate.side_effect = TimeoutError("timeout")
         with patch.object(dicom_client, "AE", return_value=ae):
-            with pytest.raises(DicomOperationError, match="network error"):
+            with pytest.raises(DicomOperationError, match="could not connect"):
                 dicom_client.c_find_studies(
                     pacs_ip="10.0.0.1",
                     pacs_port=104,
@@ -216,7 +216,7 @@ class TestCFindStudies:
         assoc = self._assoc([(None, None)])
         ae = _make_ae_with_assoc(assoc)
         with patch.object(dicom_client, "AE", return_value=ae):
-            with pytest.raises(DicomOperationError, match="no status"):
+            with pytest.raises(DicomOperationError, match="ended the association"):
                 dicom_client.c_find_studies(
                     pacs_ip="10.0.0.1",
                     pacs_port=104,
@@ -486,7 +486,7 @@ class TestCMoveStudies:
         ae = MagicMock()
         ae.associate.side_effect = OSError("net down")
         with patch.object(dicom_client, "AE", return_value=ae):
-            with pytest.raises(DicomOperationError, match="network error"):
+            with pytest.raises(DicomOperationError, match="could not connect"):
                 dicom_client.c_move_studies(
                     pacs_ip="10.0.0.1",
                     pacs_port=104,

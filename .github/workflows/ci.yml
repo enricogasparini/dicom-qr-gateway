@@ -31,6 +31,13 @@ jobs:
         run: ruff format --check .
       - name: Mypy
         run: mypy .
+      - name: Installed package starts
+        # Away from the checkout, so that only the installed files can satisfy the import.
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install .
+          cd "$RUNNER_TEMP"
+          venv/bin/python -c "import app; app.create_app()"
 
   test:
     name: Test (Python ${{ matrix.python-version }})
