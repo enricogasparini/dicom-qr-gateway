@@ -44,6 +44,10 @@ _STATUSES_PENDING = frozenset({0xFF00, 0xFF01})
 # C-MOVE only: some sub-operations gave a warning, or some but not all failed.
 _STATUS_MOVE_WARNING = 0xB000
 
+# After this many studies in a row that end the association, the PACS is not working. Each one
+# can cost a whole DIMSE_TIMEOUT, so the gateway stops asking.
+_MAX_BROKEN_IN_A_ROW = 3
+
 # Query fields we request from the PACS on every C-FIND.
 _FIND_RETURN_FIELDS = (
     "IssuerOfPatientID",
@@ -368,6 +372,11 @@ def c_find_studies(
     return list(results.values())
 
 
+def _log_not_sent(uids: list[str], reason: str) -> None:
+    for uid in uids:
+        logger.warning("C-MOVE not sent for UID %s: %s", uid, reason)
+
+
 def c_move_studies(
     *,
     pacs_ip: str,
@@ -386,8 +395,9 @@ def c_move_studies(
     and the ones after it go over a new association. No study is sent twice.
 
     Raises :class:`DicomOperationError` if the first association does not open.
-    If a later one does not, the studies that are left count as failed, because
-    the destination can already have the earlier ones.
+    If a later one does not, or if three studies in a row end theirs, the studies
+    that are left count as failed, because the destination can already have the
+    earlier ones.
     """
     if not study_instance_uids:
         return MoveResult(success_count=0, total_count=0)
@@ -406,16 +416,19 @@ def c_move_studies(
     )
 
     outcomes: Counter[_MoveOutcome] = Counter()
+    broken = 0
     link: _Association | None = _open_association(ae, "C-MOVE", pacs_ip, pacs_port, pacs_ae_title)
     try:
         for position, uid in enumerate(study_instance_uids):
+            if broken == _MAX_BROKEN_IN_A_ROW:
+                _log_not_sent(study_instance_uids[position:], "the retrieves before it all broke")
+                break
             if link is None or not link.assoc.is_established:
                 link = None
                 try:
                     link = _open_association(ae, "C-MOVE", pacs_ip, pacs_port, pacs_ae_title)
                 except DicomOperationError as exc:
-                    for left in study_instance_uids[position:]:
-                        logger.warning("C-MOVE not sent for UID %s: %s", left, exc.reason)
+                    _log_not_sent(study_instance_uids[position:], exc.reason)
                     break
             query = _study_query(patient_id)
             query.StudyInstanceUID = uid
@@ -433,12 +446,15 @@ def c_move_studies(
                 # An answer to this study could still arrive and pass for one to the next.
                 link.close()
                 link = None
+                broken += 1
                 continue
             if not responses or getattr(responses[-1], "Status", None) is None:
                 logger.warning("C-MOVE failed for UID %s: %s", uid, link.failure())
                 link.close()
                 link = None
+                broken += 1
                 continue
+            broken = 0
             try:
                 outcome = _move_outcome(responses)
             except Exception as exc:  # a count that is not a number

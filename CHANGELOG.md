@@ -64,7 +64,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   could answer 404 as if the patient had no studies.
 - `/qr` retrieves a study once if the PACS returns it twice.
 - A C-MOVE that times out, or that ends the association, fails only its own study. In 1.0.0 every
-  later study in the request failed too. The gateway never sends the failed study again.
+  later study in the request failed too. The gateway never sends the failed
+  study again, and stops after three such failures in a row.
 - An installed package holds `app.py`, `config.py` and `__version__.py`. In 1.0.0 it lacked them
   and could not start.
 - A number such as `Infinity` or `NaN` in the request returns 400, and so does a body that is not

@@ -491,6 +491,25 @@ def test_later_studies_move_after_one_fails(client, pacs, short_timeouts, failin
     assert _moved(pacs) == uids
 
 
+def test_gateway_stops_asking_after_three_broken_retrieves_in_a_row(client, pacs, caplog):
+    uids = ["1.2.1", "1.2.2", "1.2.3", "1.2.4", "1.2.5"]
+    pacs.matches = [_study(PATIENT, uid) for uid in uids]
+    _fail_on(pacs, uids, lambda e: e.assoc.abort())
+    assert client.post("/qr", json=_body(pacs)).status_code == 502
+    assert _moved(pacs) == uids[:3]
+    for uid in uids[3:]:
+        assert f"C-MOVE not sent for UID {uid}" in caplog.text
+
+
+def test_one_answer_starts_the_count_of_broken_retrieves_again(client, pacs):
+    uids = ["1.2.1", "1.2.2", "1.2.3", "1.2.4", "1.2.5"]
+    pacs.matches = [_study(PATIENT, uid) for uid in uids]
+    _fail_on(pacs, ["1.2.1", "1.2.2", "1.2.4"], lambda e: e.assoc.abort())
+    r = client.post("/qr", json=_body(pacs))
+    assert (r.json()["success_count"], r.json()["total_count"]) == (2, 5)
+    assert _moved(pacs) == uids
+
+
 def test_studies_share_one_association_while_nothing_fails(client, pacs):
     pacs.matches = [_study(PATIENT, uid) for uid in ("1.2.1", "1.2.2", "1.2.3")]
     assert client.post("/qr", json=_body(pacs)).status_code == 200

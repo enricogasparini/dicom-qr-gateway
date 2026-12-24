@@ -40,7 +40,7 @@ The `message` in the body points to the cause:
 3. Otherwise, find `C-MOVE unsuccessful for UID` or `C-MOVE failed for UID` in the logs, which name each failed study.
 4. Check that the PACS knows `c_move_ae_title`, with the right address and port for the destination.
 5. For `C-MOVE failed for UID`, the log line ends with the reason. If it is `PACS did not answer in time`, raise `DIMSE_TIMEOUT`. The PACS may still be sending that study, so check the destination before you retry.
-6. `C-MOVE not sent for UID` names a study that the gateway never asked for, because it could not open a new association. The line ends with the reason.
+6. `C-MOVE not sent for UID` names a study that the gateway never asked for, because it could not open a new association, or because the three before it broke. The line ends with the reason.
 
 ## The query returns 404
 

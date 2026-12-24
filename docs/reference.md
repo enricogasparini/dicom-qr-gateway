@@ -146,7 +146,7 @@ A PACS can report success when it sent no images, so the gateway also reads the 
 
 The C-MOVEs share one association. If a study times out, or the PACS ends the association, only that study fails. The gateway opens a new association for the studies after it, and sends no study twice.
 
-If the new association does not open, the gateway stops, and the studies that are left count as failed. The logs name each of them.
+If the new association does not open, or three studies in a row fail in this way, the gateway stops. The studies that are left count as failed. The logs name each of them.
 
 ## Status codes
 
@@ -200,7 +200,7 @@ The port is not a setting. `make run` and the Docker image both pass `--port 600
 | The request cannot name an issuer | If only one issuer has studies, the gateway returns them, even if you meant a patient of another issuer |
 | pynetdicom 2.x opens IPv4 sockets only | An IPv6 `pacs_ip` returns 400. A hostname must resolve to an IPv4 address |
 | `/qr` keeps the HTTP request open until the last C-MOVE ends | A client or proxy with a short timeout may give up first |
-| A C-MOVE that gets no response within `DIMSE_TIMEOUT` ends the association | That study counts as failed, though its images may still arrive. The gateway never asks for it again, and [opens a new association](#how-the-gateway-judges-a-retrieve) for the rest. Each such study adds up to `DIMSE_TIMEOUT` to the request |
+| A C-MOVE that gets no response within `DIMSE_TIMEOUT` ends the association | That study counts as failed, though its images may still arrive. The gateway never asks for it again, and [opens a new association](#how-the-gateway-judges-a-retrieve) for the rest. Each such study adds up to `DIMSE_TIMEOUT` to the request, and the gateway stops after three in a row |
 | The gateway does not support DICOM TLS | The gateway sends PACS traffic without encryption |
 
 ## Glossary
