@@ -80,7 +80,8 @@ class LimitedSocket(socket.socket):
             raise TimeoutError("the association has ended")
 
     def _wait_until_writable(self) -> None:
-        self._check_not_ended()
+        # Do not check for the end here. pynetdicom gives up first and sends its abort or
+        # its answer to a release a moment later, and the PACS must still get that.
         waiting = self._bytes_waiting()
         since = time.monotonic()
         while not select.select([], [self], [], min(_CHECK_SECS, self._limit))[1]:

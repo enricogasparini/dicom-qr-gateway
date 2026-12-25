@@ -20,6 +20,7 @@ from pydicom.dataset import Dataset, FileMetaDataset
 from pydicom.uid import ExplicitVRLittleEndian, generate_uid
 from pynetdicom import AE, evt
 from pynetdicom.dimse_primitives import C_ECHO
+from pynetdicom.pdu import A_ABORT_RQ
 from pynetdicom.sop_class import (  # type: ignore[attr-defined]
     SecondaryCaptureImageStorage,
     StudyRootQueryRetrieveInformationModelFind,
@@ -465,6 +466,12 @@ def test_response_that_breaks_the_protocol_has_its_own_message(client, pacs):
 # --- a PACS that stops part way through a message -----------------------------
 
 
+def _ae():
+    ae = AE(ae_title="GATEWAY")
+    ae.add_requested_context(StudyRootQueryRetrieveInformationModelFind)
+    return ae
+
+
 def _in_time(call):
     """Return what ``call`` returns, or fail if it takes 60 seconds."""
     results = []
@@ -534,6 +541,29 @@ def test_answer_that_never_finishes_ends_with_the_dimse_timeout(client, pacs, sh
         assert _in_time(lambda: _message(client, pacs)) == "PACS did not answer in time"
     finally:
         end.set()
+
+
+def test_pacs_that_does_not_answer_receives_an_abort(client, pacs, short_timeouts):
+    aborted = threading.Event()
+
+    def on_pdu(event):
+        # A lost connection is not enough: this is the abort message itself.
+        if isinstance(event.pdu, A_ABORT_RQ):
+            aborted.set()
+
+    pacs.server.bind(evt.EVT_PDU_RECV, on_pdu)
+    pacs.on_request = lambda event: aborted.wait(10)
+    assert _message(client, pacs) == "PACS did not answer in time"
+    assert aborted.wait(10)
+
+
+def test_release_that_the_pacs_asks_for_completes(pacs):
+    released = threading.Event()
+    pacs.server.bind(evt.EVT_RELEASED, lambda event: released.set())
+    link = dicom_client._open_association(_ae(), "C-FIND", "127.0.0.1", pacs.port, "PACS")
+    pacs.server.active_associations[0].release()
+    assert released.wait(10)
+    assert link.assoc.is_released
 
 
 def test_pacs_that_stops_reading_the_query_is_a_timeout(pacs, short_network_timeout, monkeypatch):
