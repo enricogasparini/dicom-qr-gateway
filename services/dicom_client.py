@@ -225,11 +225,20 @@ class _Association:
 
     def _on_connection(self, event: Any) -> None:
         self._connected = True
-        limit_transfers(event, config.NETWORK_TIMEOUT, self._on_timeout)
+
+        def has_ended() -> bool:
+            # After one of its own timeouts, pynetdicom cannot send an abort while a message
+            # is still part way through, so note here that the gateway gave up.
+            if event.assoc._kill:
+                self._aborted_here = True
+            return bool(event.assoc._kill)
+
+        limit_transfers(event, config.NETWORK_TIMEOUT, self._on_timeout, has_ended)
 
     def _on_timeout(self) -> None:
         logger.warning(
-            "The PACS stopped part way through a message for %g seconds", config.NETWORK_TIMEOUT
+            "NETWORK_TIMEOUT: the PACS stopped part way through a message for %g seconds",
+            config.NETWORK_TIMEOUT,
         )
         self._aborted_here = True
 

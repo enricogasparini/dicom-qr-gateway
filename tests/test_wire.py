@@ -6,6 +6,7 @@ network cannot pass unseen. All patients and studies here are synthetic.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import socket
 import threading
@@ -27,7 +28,7 @@ from pynetdicom.sop_class import (  # type: ignore[attr-defined]
 
 from services import dicom_client
 from services.dicom_client import DicomOperationError
-from services.limited_socket import LimitedSocket
+from services.limited_socket import LimitedSocket, limit_transfers
 
 PATIENT = "AB-123"
 OTHER_PATIENT = "ABX123"
@@ -477,6 +478,8 @@ def _in_time(call):
 @pytest.fixture
 def short_network_timeout(short_timeouts, monkeypatch):
     monkeypatch.setattr("config.NETWORK_TIMEOUT", 0.5)
+    # Far longer, so that the network timeout always comes first.
+    monkeypatch.setattr("config.DIMSE_TIMEOUT", 45)
 
 
 @pytest.fixture
@@ -516,7 +519,31 @@ def test_retrieve_whose_answer_stops_part_way_fails_its_study(
     assert r.json()["success_count"] == 1
 
 
-def test_pacs_that_stops_reading_the_query_is_a_timeout(pacs, short_network_timeout):
+def test_answer_that_never_finishes_ends_with_the_dimse_timeout(client, pacs, short_timeouts):
+    end = threading.Event()
+
+    def trickle(event):
+        connection = event.assoc.dul.socket.socket
+        connection.sendall(b"\x04\x00\x00\x00\x01\x00")
+        with contextlib.suppress(OSError):
+            while not end.wait(0.1):
+                connection.sendall(b"\x00")
+
+    pacs.on_request = trickle
+    try:
+        assert _in_time(lambda: _message(client, pacs)) == "PACS did not answer in time"
+    finally:
+        end.set()
+
+
+def test_pacs_that_stops_reading_the_query_is_a_timeout(pacs, short_network_timeout, monkeypatch):
+    # Small buffers, so that a query of moderate size fills them.
+    def limit_with_a_small_buffer(event, *args):
+        event.assoc.dul.socket.socket.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+        limit_transfers(event, *args)
+
+    monkeypatch.setattr(dicom_client, "limit_transfers", limit_with_a_small_buffer)
+    pacs.server.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
     wake = threading.Event()
     pacs.server.bind(evt.EVT_ACCEPTED, lambda event: event.assoc.bind(evt.EVT_PDU_RECV, stop))
 
@@ -525,7 +552,7 @@ def test_pacs_that_stops_reading_the_query_is_a_timeout(pacs, short_network_time
 
     def find():
         try:
-            return _find(pacs, PATIENT, ["CT"] * 3_000_000)
+            return _find(pacs, PATIENT, ["CT"] * 100_000)
         except DicomOperationError as exc:
             return exc.reason
 
@@ -567,6 +594,23 @@ def test_slow_reader_gets_everything(limited_pair):
     assert limited.send(data) == len(data)
     thread.join(20)
     assert bytes(received) == data
+    assert timeouts == []
+
+
+def test_send_goes_on_when_the_system_is_short_of_memory(limited_pair, monkeypatch):
+    limited, peer, timeouts = limited_pair
+    real = socket.socket.send
+    calls = []
+
+    def send(self, *args):
+        calls.append(None)
+        if len(calls) == 1:
+            raise BlockingIOError
+        return real(self, *args)
+
+    monkeypatch.setattr(socket.socket, "send", send, raising=False)
+    assert limited.send(b"abc") == 3
+    assert peer.recv(3) == b"abc"
     assert timeouts == []
 
 

@@ -185,7 +185,7 @@ Environment variables hold all the settings, and the gateway reads them at start
 | `NETWORK_TIMEOUT` | `10` | Longest pause of the PACS part way through a message, in seconds. A slow PACS that still takes or sends data does not reach it |
 | `CONNECTION_TIMEOUT` | `10` | TCP connection timeout, in seconds |
 
-For the two switches, `true`, `1`, `yes` and `on` mean on, and any other value means off. If a timeout is empty or not a whole number, the gateway uses the default.
+For the two switches, `true`, `1`, `yes` and `on` mean on, and any other value means off. If a timeout is empty or not a whole number above 0, the gateway uses the default.
 
 The port is not a setting. `make run` and the Docker image both pass `--port 6000` to uvicorn.
 

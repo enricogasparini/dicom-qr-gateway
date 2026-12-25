@@ -41,7 +41,7 @@ def test_env_bool_default(monkeypatch):
 
 @pytest.mark.parametrize(
     "val,expected",
-    [("30", 30), ("", 10), ("not-a-number", 10)],
+    [("30", 30), ("", 10), ("not-a-number", 10), ("0", 10), ("-1", 10)],
 )
 def test_env_int(monkeypatch, val, expected):
     monkeypatch.setenv("CONNECTION_TIMEOUT", val)

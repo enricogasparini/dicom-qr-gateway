@@ -72,6 +72,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sent as JSON. In 1.0.0 both caused a 500.
 - A PACS that stops part way through a message, sent or received, for `NETWORK_TIMEOUT` ends the
   request with a 502, or fails that study. In 1.0.0 the request and its worker waited without end.
+- A timeout setting of 0 or below uses the default, with a warning in the log.
 
 ## [1.0.0] - 2026-04-05
 
