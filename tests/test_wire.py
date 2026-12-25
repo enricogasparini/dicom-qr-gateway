@@ -6,6 +6,7 @@ network cannot pass unseen. All patients and studies here are synthetic.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import socket
 import threading
@@ -19,6 +20,7 @@ from pydicom.dataset import Dataset, FileMetaDataset
 from pydicom.uid import ExplicitVRLittleEndian, generate_uid
 from pynetdicom import AE, evt
 from pynetdicom.dimse_primitives import C_ECHO
+from pynetdicom.pdu import A_ABORT_RQ
 from pynetdicom.sop_class import (  # type: ignore[attr-defined]
     SecondaryCaptureImageStorage,
     StudyRootQueryRetrieveInformationModelFind,
@@ -27,6 +29,7 @@ from pynetdicom.sop_class import (  # type: ignore[attr-defined]
 
 from services import dicom_client
 from services.dicom_client import DicomOperationError
+from services.limited_socket import LimitedSocket, limit_transfers
 
 PATIENT = "AB-123"
 OTHER_PATIENT = "ABX123"
@@ -458,6 +461,194 @@ def test_response_that_breaks_the_protocol_has_its_own_message(client, pacs):
 
     pacs.on_request = answer
     assert _message(client, pacs) == "PACS sent a response that the gateway cannot read"
+
+
+# --- a PACS that stops part way through a message -----------------------------
+
+
+def _ae():
+    ae = AE(ae_title="GATEWAY")
+    ae.add_requested_context(StudyRootQueryRetrieveInformationModelFind)
+    return ae
+
+
+def _in_time(call):
+    """Return what ``call`` returns, or fail if it takes 60 seconds."""
+    results = []
+    thread = threading.Thread(target=lambda: results.append(call()), daemon=True)
+    thread.start()
+    thread.join(60)
+    assert results, "the request did not end"
+    return results[0]
+
+
+@pytest.fixture
+def short_network_timeout(short_timeouts, monkeypatch):
+    monkeypatch.setattr("config.NETWORK_TIMEOUT", 0.5)
+    # Far longer, so that the network timeout always comes first.
+    monkeypatch.setattr("config.DIMSE_TIMEOUT", 45)
+
+
+@pytest.fixture
+def stop_part_way():
+    """A handler that starts an answer, and then does nothing until the test ends."""
+    end = threading.Event()
+
+    def stop(event):
+        # The header announces 256 bytes that never come.
+        event.assoc.dul.socket.socket.sendall(b"\x04\x00\x00\x00\x01\x00")
+        end.wait(90)
+
+    yield stop
+    end.set()
+
+
+def test_answer_that_stops_part_way_is_a_timeout(
+    client, pacs, short_network_timeout, stop_part_way, caplog
+):
+    pacs.on_request = stop_part_way
+    assert _in_time(lambda: _message(client, pacs)) == "PACS did not answer in time"
+    assert "stopped part way through a message for 0.5 seconds" in caplog.text
+
+
+def test_retrieve_whose_answer_stops_part_way_fails_its_study(
+    client, pacs, short_network_timeout, stop_part_way
+):
+    pacs.matches = [_study(PATIENT, "1.2.1"), _study(PATIENT, "1.2.2")]
+
+    def stop_on_the_first(event):
+        if pacs.moves == [event.request.Identifier.getvalue()]:
+            stop_part_way(event)
+
+    pacs.on_request = stop_on_the_first
+    r = _in_time(lambda: client.post("/qr", json=_body(pacs)))
+    assert r.status_code == 207
+    assert r.json()["success_count"] == 1
+
+
+def test_answer_that_never_finishes_ends_with_the_dimse_timeout(client, pacs, short_timeouts):
+    end = threading.Event()
+
+    def trickle(event):
+        connection = event.assoc.dul.socket.socket
+        connection.sendall(b"\x04\x00\x00\x00\x01\x00")
+        with contextlib.suppress(OSError):
+            while not end.wait(0.1):
+                connection.sendall(b"\x00")
+
+    pacs.on_request = trickle
+    try:
+        assert _in_time(lambda: _message(client, pacs)) == "PACS did not answer in time"
+    finally:
+        end.set()
+
+
+def test_pacs_that_does_not_answer_receives_an_abort(client, pacs, short_timeouts):
+    aborted = threading.Event()
+
+    def on_pdu(event):
+        # A lost connection is not enough: this is the abort message itself.
+        if isinstance(event.pdu, A_ABORT_RQ):
+            aborted.set()
+
+    pacs.server.bind(evt.EVT_PDU_RECV, on_pdu)
+    pacs.on_request = lambda event: aborted.wait(10)
+    assert _message(client, pacs) == "PACS did not answer in time"
+    assert aborted.wait(10)
+
+
+def test_release_that_the_pacs_asks_for_completes(pacs):
+    released = threading.Event()
+    pacs.server.bind(evt.EVT_RELEASED, lambda event: released.set())
+    link = dicom_client._open_association(_ae(), "C-FIND", "127.0.0.1", pacs.port, "PACS")
+    pacs.server.active_associations[0].release()
+    assert released.wait(10)
+    assert link.assoc.is_released
+
+
+def test_pacs_that_stops_reading_the_query_is_a_timeout(pacs, short_network_timeout, monkeypatch):
+    # Small buffers, so that a query of moderate size fills them.
+    def limit_with_a_small_buffer(event, *args):
+        event.assoc.dul.socket.socket.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+        limit_transfers(event, *args)
+
+    monkeypatch.setattr(dicom_client, "limit_transfers", limit_with_a_small_buffer)
+    pacs.server.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+    wake = threading.Event()
+    pacs.server.bind(evt.EVT_ACCEPTED, lambda event: event.assoc.bind(evt.EVT_PDU_RECV, stop))
+
+    def stop(event):
+        wake.wait(90)
+
+    def find():
+        try:
+            return _find(pacs, PATIENT, ["CT"] * 100_000)
+        except DicomOperationError as exc:
+            return exc.reason
+
+    try:
+        assert _in_time(find) == "PACS did not answer in time"
+    finally:
+        wake.set()
+
+
+@pytest.fixture
+def limited_pair(monkeypatch):
+    """A limited socket, its peer with small windows, and the timeouts that it reported."""
+    monkeypatch.setattr("services.limited_socket._CHECK_SECS", 0.05)
+    timeouts = []
+    with socket.socket() as server:
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        ours = socket.create_connection(server.getsockname())
+        ours.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 131072)
+        peer, _ = server.accept()
+    with LimitedSocket(ours.detach(), 0.5, lambda: timeouts.append(None)) as limited, peer:
+        yield limited, peer, timeouts
+
+
+def test_slow_reader_gets_everything(limited_pair):
+    limited, peer, timeouts = limited_pair
+    data = bytes(range(256)) * 1600
+    received = bytearray()
+
+    def read():
+        # So slow that the send buffer has no room again before the limit.
+        while len(received) < len(data):
+            time.sleep(0.02)
+            received.extend(peer.recv(2048))
+
+    thread = threading.Thread(target=read, daemon=True)
+    thread.start()
+    assert limited.send(data) == len(data)
+    thread.join(20)
+    assert bytes(received) == data
+    assert timeouts == []
+
+
+def test_send_goes_on_when_the_system_is_short_of_memory(limited_pair, monkeypatch):
+    limited, peer, timeouts = limited_pair
+    real = socket.socket.send
+    calls = []
+
+    def send(self, *args):
+        calls.append(None)
+        if len(calls) == 1:
+            raise BlockingIOError
+        return real(self, *args)
+
+    monkeypatch.setattr(socket.socket, "send", send, raising=False)
+    assert limited.send(b"abc") == 3
+    assert peer.recv(3) == b"abc"
+    assert timeouts == []
+
+
+def test_reader_that_stops_is_a_timeout(limited_pair):
+    limited, _, timeouts = limited_pair
+    with pytest.raises(TimeoutError):
+        limited.send(bytes(1_000_000))
+    assert timeouts == [None]
 
 
 # --- one failed C-MOVE does not take the later studies with it ----------------

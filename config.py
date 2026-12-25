@@ -24,12 +24,15 @@ def _env_int(name: str, default: int) -> int:
     if raw is None or raw.strip() == "":
         return default
     try:
-        return int(raw)
+        value = int(raw)
     except ValueError:
-        logging.getLogger(__name__).warning(
-            "Invalid integer for %s=%r; falling back to %d", name, raw, default
-        )
-        return default
+        value = 0
+    if value > 0:
+        return value
+    logging.getLogger(__name__).warning(
+        "%s=%r is not a whole number above 0; falling back to %d", name, raw, default
+    )
+    return default
 
 
 # Logging

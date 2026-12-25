@@ -8,7 +8,8 @@ exceptions.
 
 Timeouts are applied per-association via pynetdicom's native
 ``acse_timeout``, ``dimse_timeout`` and ``network_timeout`` knobs — we
-never touch the process-wide socket default.
+never touch the process-wide socket default. Those do not cover a PACS that
+stops part way through a message, so :mod:`services.limited_socket` does.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from pynetdicom.sop_class import (  # type: ignore[attr-defined]
 )
 
 import config
+from services.limited_socket import limit_transfers
 
 logger = logging.getLogger(__name__)
 
@@ -221,8 +223,24 @@ class _Association:
             (evt.EVT_DIMSE_RECV, self._on_message),
         ]
 
-    def _on_connection(self, _event: Any) -> None:
+    def _on_connection(self, event: Any) -> None:
         self._connected = True
+
+        def has_ended() -> bool:
+            # After one of its own timeouts, pynetdicom cannot send an abort while a message
+            # is still part way through, so note here that the gateway gave up.
+            if event.assoc._kill:
+                self._aborted_here = True
+            return bool(event.assoc._kill)
+
+        limit_transfers(event, config.NETWORK_TIMEOUT, self._on_timeout, has_ended)
+
+    def _on_timeout(self) -> None:
+        logger.warning(
+            "NETWORK_TIMEOUT: the PACS stopped part way through a message for %g seconds",
+            config.NETWORK_TIMEOUT,
+        )
+        self._aborted_here = True
 
     def _on_sent(self, event: Any) -> None:
         if isinstance(event.pdu, A_ABORT_RQ):
